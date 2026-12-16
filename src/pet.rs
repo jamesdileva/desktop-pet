@@ -8,6 +8,8 @@ const WALK_MS: u32 = 6_000;
 const IDLE_MS: u32 = 2_000;
 /// Duration of the click "interact" reaction.
 const INTERACT_MS: u32 = 1_200;
+/// Duration of the idle dance flourish (hop-and-spin, Sprint 5).
+pub const DANCE_MS: u32 = 1_600;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PetState {
@@ -16,6 +18,9 @@ pub enum PetState {
     Interact,
     HighLoad,
     Sleep,
+    /// Idle flourish: hops (drawn with a Y bounce + mid-dance flip)
+    /// over the idle frames. No movement of its own.
+    Dance,
 }
 
 impl PetState {
@@ -23,7 +28,7 @@ impl PetState {
     pub fn avatar_name(self) -> &'static str {
         match self {
             PetState::Walk => "walk",
-            PetState::Idle => "idle",
+            PetState::Idle | PetState::Dance => "idle",
             PetState::Interact => "interact",
             PetState::HighLoad => "highLoad",
             PetState::Sleep => "sleep",
@@ -127,7 +132,7 @@ impl FrameCounts {
     pub fn for_state(&self, state: PetState) -> u32 {
         (match state {
             PetState::Walk => self.walk,
-            PetState::Idle => self.idle,
+            PetState::Idle | PetState::Dance => self.idle,
             PetState::Interact => self.interact,
             PetState::HighLoad => self.high_load,
             PetState::Sleep => self.sleep,
@@ -147,6 +152,7 @@ pub struct Pet {
     frame_accum_ms: u32,
     speed_px_per_sec: f64,
     mode: PetMode,
+    idle_cycles: u32,
 }
 
 impl Pet {
@@ -163,6 +169,7 @@ impl Pet {
             frame_accum_ms: 0,
             speed_px_per_sec: 28.0,
             mode: PetMode::Normal,
+            idle_cycles: 0,
         }
     }
 
@@ -185,6 +192,23 @@ impl Pet {
 
     pub fn mode(&self) -> PetMode {
         self.mode
+    }
+
+    pub fn state_elapsed_ms(&self) -> u32 {
+        self.state_elapsed_ms
+    }
+
+    /// Current walk bounds (lo, hi) for X.
+    pub fn bounds(&self) -> (i32, i32) {
+        (self.min_x as i32, self.max_x as i32)
+    }
+
+    pub fn set_speed(&mut self, px_per_sec: f64) {
+        self.speed_px_per_sec = px_per_sec.max(0.0);
+    }
+
+    pub fn set_facing_right(&mut self, facing_right: bool) {
+        self.facing_right = facing_right;
     }
 
     /// Teleport X (clamped to bounds) — used when resuming walking
@@ -229,6 +253,22 @@ impl Pet {
         }
     }
 
+    /// Force-enter a state (used by encounter choreography in `main`).
+    pub fn force_state(&mut self, state: PetState) {
+        self.enter(state);
+    }
+
+    /// Advance only the animation frame (movement is caller-driven).
+    pub fn advance_animation(&mut self, dt_ms: u32, counts: FrameCounts, fps: u32) {
+        let interval = (1000 / fps.max(1)).max(1);
+        self.frame_accum_ms += dt_ms;
+        while self.frame_accum_ms >= interval {
+            self.frame_accum_ms -= interval;
+            let n = counts.for_state(self.state);
+            self.frame = (self.frame + 1) % n;
+        }
+    }
+
     /// Advance the pet by `dt_ms` milliseconds.
     pub fn step(&mut self, dt_ms: u32, counts: FrameCounts, fps: u32) {
         self.state_elapsed_ms = self.state_elapsed_ms.saturating_add(dt_ms);
@@ -240,6 +280,15 @@ impl Pet {
                 }
             }
             PetState::Idle if self.state_elapsed_ms >= IDLE_MS => {
+                // Every other idle pause ends in a little dance.
+                self.idle_cycles += 1;
+                if self.idle_cycles % 2 == 1 {
+                    self.enter(PetState::Dance);
+                } else {
+                    self.enter(PetState::Walk);
+                }
+            }
+            PetState::Dance if self.state_elapsed_ms >= DANCE_MS => {
                 self.enter(PetState::Walk);
             }
             PetState::Walk if self.state_elapsed_ms >= WALK_MS => {
@@ -260,13 +309,7 @@ impl Pet {
             }
         }
 
-        let interval = (1000 / fps.max(1)).max(1);
-        self.frame_accum_ms += dt_ms;
-        while self.frame_accum_ms >= interval {
-            self.frame_accum_ms -= interval;
-            let n = counts.for_state(self.state);
-            self.frame = (self.frame + 1) % n;
-        }
+        self.advance_animation(dt_ms, counts, fps);
     }
 
     fn enter(&mut self, state: PetState) {
@@ -320,6 +363,23 @@ mod tests {
         let mut pet = Pet::new(0, 0, 10_000);
         pet.step(WALK_MS, counts(), 10);
         assert_eq!(pet.state(), PetState::Idle);
+        pet.step(IDLE_MS, counts(), 10);
+        assert_eq!(pet.state(), PetState::Dance); // first idle ends in a dance
+        pet.step(DANCE_MS, counts(), 10);
+        assert_eq!(pet.state(), PetState::Walk);
+    }
+
+    #[test]
+    fn dance_every_other_idle() {
+        let mut pet = Pet::new(0, 0, 10_000);
+        // Cycle 1: walk -> idle -> dance -> walk
+        pet.step(WALK_MS, counts(), 10);
+        pet.step(IDLE_MS, counts(), 10);
+        assert_eq!(pet.state(), PetState::Dance);
+        pet.step(DANCE_MS, counts(), 10);
+        assert_eq!(pet.state(), PetState::Walk);
+        // Cycle 2: walk -> idle -> straight back to walk (no dance)
+        pet.step(WALK_MS, counts(), 10);
         pet.step(IDLE_MS, counts(), 10);
         assert_eq!(pet.state(), PetState::Walk);
     }

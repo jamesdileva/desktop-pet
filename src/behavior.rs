@@ -34,6 +34,13 @@ pub fn cpu_percent(prev: (u64, u64, u64), now: (u64, u64, u64)) -> f64 {
     ((1.0 - idle_d / total) * 100.0).clamp(0.0, 100.0)
 }
 
+/// Consecutive over-threshold samples required to enter HighLoad.
+/// Single 3-second samples spike constantly on busy machines (compiler
+/// bursts regularly read 90-100% system CPU for one sample); requiring
+/// two in a row keeps transient spikes from pinning the pet in its
+/// exertion pose (Sprint 5 diagnosis from the owner's `pet.log`).
+const ENTER_SAMPLES: u32 = 2;
+
 /// Hysteresis tracker for the high-load condition so the pet does not
 /// flap between animations when load hovers at a threshold. CPU and RAM
 /// latch independently: recovery from a CPU spike only needs CPU to fall,
@@ -42,6 +49,8 @@ pub fn cpu_percent(prev: (u64, u64, u64), now: (u64, u64, u64)) -> f64 {
 pub struct LoadMonitor {
     cpu_high: bool,
     mem_high: bool,
+    cpu_over: u32,
+    mem_over: u32,
 }
 
 impl LoadMonitor {
@@ -49,6 +58,8 @@ impl LoadMonitor {
         LoadMonitor {
             cpu_high: false,
             mem_high: false,
+            cpu_over: 0,
+            mem_over: 0,
         }
     }
 
@@ -57,16 +68,30 @@ impl LoadMonitor {
         if self.cpu_high {
             if cpu_pct < CPU_HIGH_EXIT {
                 self.cpu_high = false;
+                self.cpu_over = 0;
             }
         } else if cpu_pct >= CPU_HIGH_ENTER {
-            self.cpu_high = true;
+            self.cpu_over += 1;
+            if self.cpu_over >= ENTER_SAMPLES {
+                self.cpu_high = true;
+                self.cpu_over = 0;
+            }
+        } else {
+            self.cpu_over = 0;
         }
         if self.mem_high {
             if mem_pct < MEM_HIGH_EXIT {
                 self.mem_high = false;
+                self.mem_over = 0;
             }
         } else if mem_pct >= MEM_HIGH_ENTER {
-            self.mem_high = true;
+            self.mem_over += 1;
+            if self.mem_over >= ENTER_SAMPLES {
+                self.mem_high = true;
+                self.mem_over = 0;
+            }
+        } else {
+            self.mem_over = 0;
         }
         self.cpu_high || self.mem_high
     }
@@ -104,15 +129,23 @@ mod tests {
     fn hysteresis_enter_exit() {
         let mut m = LoadMonitor::new();
         assert!(!m.update(50.0, 50.0));
-        assert!(m.update(80.0, 10.0)); // CPU enter
+        // Entry needs ENTER_SAMPLES consecutive over-threshold samples.
+        assert!(!m.update(80.0, 10.0)); // first spike: not yet
+        assert!(m.update(80.0, 10.0)); // second in a row: enter
         assert!(m.update(70.0, 10.0)); // above CPU exit -> stays high
         assert!(!m.update(59.0, 82.0)); // CPU recovers; RAM never entered -> normal
+        assert!(!m.update(10.0, 95.0)); // RAM first over
         assert!(m.update(10.0, 95.0)); // RAM enter
         assert!(m.update(10.0, 87.0)); // RAM above exit -> stays
         assert!(!m.update(10.0, 84.0)); // RAM releases
         // CPU latch releases independently of elevated (but sub-enter) RAM.
+        assert!(!m.update(90.0, 86.0));
         assert!(m.update(90.0, 86.0));
         assert!(!m.update(20.0, 86.0));
+        // A lone spike between calm samples never latches.
+        assert!(!m.update(99.0, 10.0));
+        assert!(!m.update(10.0, 10.0));
+        assert!(!m.update(99.0, 10.0));
     }
 
     #[test]

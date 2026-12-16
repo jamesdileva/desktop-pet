@@ -44,6 +44,11 @@ DARK = (40, 34, 30, 255)
 GHOST_BODY = (238, 243, 255, 255)
 GHOST_SHADE = (196, 209, 240, 255)
 GHOST_BLUSH = (255, 170, 190, 255)
+# Dog palette
+DOG_BROWN = (196, 140, 84, 255)
+DOG_DARK = (148, 98, 54, 255)
+DOG_CREAM = (246, 226, 190, 255)
+DOG_EAR = (110, 72, 40, 255)
 
 
 def blank():
@@ -237,11 +242,67 @@ def ghost(g, bob=0, wave=0, asleep=False, eye_open=True, arm_wave=0,
         _sweat(g, sweat, bob)
 
 
+def dog(g, bob=0, leg_phase=0, asleep=False, eye_open=True, paw_up=False,
+        sweat=0, mouth_open=False):
+    """Happy dog in side profile facing left (mirrored by the engine
+    when walking right). Trot legs alternate; tail wags."""
+    # tail (right side), wagging tip
+    wag = 2 if leg_phase else 0
+    rect(g, 34, 24 + bob, 38, 28 + bob, DOG_BROWN)
+    rect(g, 38, 19 + bob, 41, 23 + bob, DOG_BROWN)
+    px(g, 42, 17 + bob + wag, DOG_CREAM)
+    px(g, 42, 18 + bob + wag, DOG_CREAM)
+    # legs (trot: diagonal pairs alternate)
+    s = 2 if leg_phase else 0
+    rect(g, 18 - s, 36 + bob, 21 - s, 43 + bob, DOG_BROWN)
+    rect(g, 17 - s, 43 + bob, 22 - s, 44 + bob, DOG_CREAM)
+    rect(g, 29 + (2 - s), 36 + bob, 32 + (2 - s), 43 + bob, DOG_BROWN)
+    rect(g, 28 + (2 - s), 43 + bob, 33 + (2 - s), 44 + bob, DOG_CREAM)
+    # raised begging paw (interact)
+    if paw_up:
+        rect(g, 13, 22 + bob, 16, 27 + bob, DOG_BROWN)
+        rect(g, 12, 18 + bob, 17, 22 + bob, DOG_CREAM)
+    # body
+    rect(g, 14, 24 + bob, 35, 37 + bob, DOG_BROWN)
+    rect(g, 18, 31 + bob, 31, 36 + bob, DOG_CREAM)
+    rect(g, 26, 24 + bob, 29, 28 + bob, DOG_DARK)  # back spot
+    # head (left)
+    rect(g, 8, 12 + bob, 20, 25 + bob, DOG_BROWN)
+    rect(g, 3, 19 + bob, 10, 25 + bob, DOG_CREAM)  # muzzle
+    px(g, 3, 20 + bob, DARK)  # nose (second px below)
+    px(g, 3, 21 + bob, DARK)
+    # floppy ear
+    rect(g, 15, 10 + bob, 19, 19 + bob, DOG_EAR)
+    rect(g, 16, 19 + bob, 19, 22 + bob, DOG_EAR)
+    # eye
+    if asleep or not eye_open:
+        rect(g, 10, 17 + bob, 13, 17 + bob, DARK)
+    else:
+        rect(g, 10, 15 + bob, 13, 18 + bob, DARK)
+        px(g, 11, 16 + bob, WHITE)
+    # mouth / tongue
+    if mouth_open:
+        rect(g, 4, 25 + bob, 8, 28 + bob, PINK)  # tongue out
+        rect(g, 8, 24 + bob, 10, 25 + bob, DOG_CREAM)
+    else:
+        rect(g, 4, 24 + bob, 9, 24 + bob, DARK)
+    if sweat:
+        _sweat(g, sweat, bob)
+
+
 def draw_z(g, n, x, y):
     """Tiny pixel 'Z' for the sleep state; n grows with the frame index."""
     pat = [(0, 0), (1, 0), (2, 0), (1, 1), (0, 2), (1, 2), (2, 2)]
     for dx, dy in pat:
         px(g, x + dx * (n + 1) - n, y + dy * (n + 1) - n * 2, WHITE)
+
+
+def mirror_grid(g):
+    """Flip a frame horizontally. Cat/dog are drawn facing left; the
+    engine treats un-flipped sprites as facing right (it mirrors them
+    when walking left), so side-profile packs are mirrored onto the
+    sheet to face their direction of travel."""
+    return [row[::-1] for row in g]
 
 
 def frame_for(state, idx, artist="robot"):
@@ -258,7 +319,21 @@ def frame_for(state, idx, artist="robot"):
             cat(g, bob=idx % 2, eye_open=False, sweat=idx + 1, leg_phase=idx % 2)
         elif state == "interact":
             cat(g, bob=0, paw_up=True, mouth_open=True)
-        return g
+        return mirror_grid(g)
+    if artist == "dog":
+        if state == "idle":
+            dog(g, bob=idx % 2, eye_open=(idx % 4 != 3))
+        elif state == "walk":
+            dog(g, bob=idx % 2, leg_phase=idx % 2)
+        elif state == "sleep":
+            dog(g, bob=2, asleep=True)
+            draw_z(g, idx + 1, x=34, y=10)
+        elif state == "highLoad":
+            dog(g, bob=idx % 2, eye_open=False, sweat=idx + 1,
+                leg_phase=idx % 2, mouth_open=True)
+        elif state == "interact":
+            dog(g, bob=0, paw_up=True, mouth_open=True)
+        return mirror_grid(g)
     if artist == "ghost":
         if state == "idle":
             ghost(g, bob=idx % 2, wave=idx, eye_open=(idx % 4 != 3))
@@ -329,6 +404,7 @@ PACKS = [
     ("default-robot", "Retro Robot", "robot_sheet.png", "robot"),
     ("pixel-cat", "Pixel Cat", "cat_sheet.png", "cat"),
     ("tiny-ghost", "Tiny Ghost", "ghost_sheet.png", "ghost"),
+    ("dog", "Happy Dog", "dog_sheet.png", "dog"),
 ]
 
 

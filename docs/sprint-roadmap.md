@@ -121,7 +121,29 @@ Acceptance:
 - [x] Three avatars switchable from the tray, selection persists
 - [x] Drag moves the pet (cursor-follow + drop verified); click behaviour unchanged
 
-## Beyond v0.4 (parking lot, needs its own sprint plan)
+## Sprint 5 — Perch-walking, gravity drops, dance, dog+cat (v0.5.0) — done 2026-12-15
+
+Goal: fix the "stuck pet" reports and add the owner's requested touches.
+
+Scope:
+- Diagnose from `pet.log`: anti-flap telemetry entry (2 consecutive samples)
+- Perch-walking along title-bar spans; drop-on-window landing; gravity
+  fall to the floor when dropped on empty space
+- Dance flourish in the idle cycle (every other idle)
+- Happy Dog avatar + companion cat (cat runs ahead while dog is active)
+- Cat/dog facing fix (sprites generated facing right, per spec convention)
+- Startup toggle label made explicit (toggle itself since v0.2.0)
+
+Acceptance:
+- [x] Pet visibly walks while perched (x-range measured at constant perch Y)
+- [x] Dropped over a window → perches there; dropped over desktop/taskbar → gravity fall to floor (sampled)
+- [x] Dance cycle unit-tested
+- [x] Dog select → companion cat exists/moves; removed on switch away
+- [x] Snuggle encounters: pair converges, snuggles, then alternately dog/cat gets up and runs off (dog departure live-verified)
+- [x] Cat/dog lead with their heads in both directions (screenshots)
+- [x] Start with Windows toggle verified on/off (registry + setting)
+
+## Beyond v0.5 (parking lot, needs its own sprint plan)
 
 More avatar packs on request · release automation (tag → exe + SHA256 in
 GitHub Release, currently manual) · OLE highlighted-text drags ·

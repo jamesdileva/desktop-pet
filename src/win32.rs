@@ -467,6 +467,11 @@ pub fn foreground_window() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+/// Topmost window containing a screen point.
+pub fn window_from_point(pt: POINT) -> HWND {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) }
+}
+
 pub fn is_iconic(hwnd: HWND) -> bool {
     unsafe { IsIconic(hwnd) }.as_bool()
 }

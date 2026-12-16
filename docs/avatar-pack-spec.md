@@ -54,6 +54,10 @@ without changing the format): `assets/avatars/default-robot/`
   validation above still passes — prefer exact sizes.
 - Nearest-neighbour scaling only (pixel art must stay crisp). The engine does
   not smooth-scale sprites.
+- Sprites face **right** at rest: side-profile packs must be drawn facing
+  right (head leading). The engine mirrors frames horizontally while the
+  pet walks left — drawing a side-profile pack facing left makes it walk
+  tail-first (caught in Sprint 5 QA).
 - Keep the visible sprite inside the cell with a few px of padding so walk
   bobbing never clips into the neighbouring frame.
 

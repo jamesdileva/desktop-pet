@@ -96,6 +96,8 @@ Sprint 2: scratchpad, drag-and-drop capture, 4 window layouts.
 Sprint 3: load-reactive states, window perching, multi-monitor roaming.
 Sprint 4: perch clamping + caption-button reserve, maximized/elevated layout
 handling, extra avatar packs, drag-the-pet.
+Sprint 5: perch-walking, drop-on-window + gravity falls, dance flourish,
+dog avatar with companion cat, anti-flap telemetry.
 Detail and acceptance criteria: [sprint-roadmap.md](sprint-roadmap.md).
 
 ## 7. Pitfalls carried from the blueprint (do not rediscover these)

@@ -12,7 +12,7 @@ mod storage;
 mod win32;
 
 use avatar::{EMBEDDED_PACK_ID, PackInfo};
-use pet::{FloorRect, FrameCounts, Pet};
+use pet::{FloorRect, FrameCounts, Pet, PetState};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, RECT, WPARAM};
@@ -32,7 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES,
     WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_NCCREATE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -69,6 +70,65 @@ const BM_GETCHECK: u32 = 240;
 const BM_SETCHECK: u32 = 241;
 const BST_CHECKED_VALUE: usize = 1;
 
+/// Gravity fall after a drag-drop onto empty space (Sprint 5): the pet
+/// drops from the release point to its monitor floor.
+struct FallingState {
+    x: i32,
+    y: f64,
+    vy: f64,
+}
+
+/// Dog+cat snuggle encounter phases (Sprint 5): they come together,
+/// snuggle, then take turns getting up and running off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EncounterPhase {
+    Approach,
+    Snuggle,
+    DepartDog,
+    DepartCat,
+    Settle,
+}
+
+struct Encounter {
+    phase: EncounterPhase,
+    elapsed_ms: u32,
+    count: u32,
+    dog_target: i32,
+    cat_target: i32,
+    dog_base: i32,
+    cat_base: i32,
+}
+
+/// Roam time (dog active) between snuggle encounters.
+const ENCOUNTER_INTERVAL_MS: u32 = 20_000;
+
+/// Move a pet toward `target` at `speed` px/s for one tick; true if arrived.
+fn move_toward(p: &mut Pet, target: i32, speed: f64) -> bool {
+    let dx = target - p.x();
+    if dx == 0 {
+        return true;
+    }
+    p.set_facing_right(dx > 0);
+    let step = speed * (ANIM_MS as f64 / 1000.0);
+    if (dx as f64).abs() <= step {
+        p.set_x(target);
+        true
+    } else {
+        p.set_x(p.x() + (step.round() as i32) * dx.signum());
+        false
+    }
+}
+
+fn counts_for_avatar(a: &avatar::Avatar) -> FrameCounts {
+    FrameCounts {
+        walk: a.frame_count("walk"),
+        idle: a.frame_count("idle"),
+        interact: a.frame_count("interact"),
+        high_load: a.frame_count("highLoad"),
+        sleep: a.frame_count("sleep"),
+    }
+}
+
 /// In-progress mouse grab of the pet (click vs drag decided by movement).
 struct DragState {
     start_x: i32,
@@ -76,6 +136,16 @@ struct DragState {
     offset_x: i32,
     offset_y: i32,
     moved: bool,
+}
+
+/// Companion cat that runs ahead of the dog avatar (Sprint 5): its own
+/// tiny layered window with an independent walk cycle.
+struct CompanionState {
+    hwnd: HWND,
+    painter: Option<win32::LayeredPainter>,
+    frame: Vec<u8>,
+    pet: Pet,
+    avatar: avatar::Avatar,
 }
 
 /// Live scratchpad window + its controls.
@@ -110,10 +180,52 @@ struct PetApp {
     load_monitor: behavior::LoadMonitor,
     prev_times: Option<(u64, u64, u64)>,
     perch_hwnd: HWND,
+    perch_last_left: Option<i32>,
+    falling: Option<FallingState>,
+    companion: Option<CompanionState>,
+    encounter: Option<Encounter>,
+    roam_ms: u32,
+    encounters_done: u32,
     win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
     draw_x: i32,
     draw_y: i32,
     drag: Option<DragState>,
+}
+
+/// Ensure a layered painter exists for the given frame size.
+fn ensure_painter(
+    slot: &mut Option<win32::LayeredPainter>,
+    w: i32,
+    h: i32,
+    data_dir: &Path,
+) -> bool {
+    let needs = match slot {
+        Some(p) => !p.matches(w, h),
+        None => true,
+    };
+    if needs {
+        if let Some(mut old) = slot.take() {
+            old.cleanup();
+        }
+        match win32::LayeredPainter::new(w, h) {
+            Ok(p) => *slot = Some(p),
+            Err(e) => {
+                storage::log_line(data_dir, &format!("LayeredPainter create failed: {e}"));
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Dance flourish offset: (extra flip, hop pixels) for the dance state.
+fn dance_offset(p: &Pet) -> (bool, i32) {
+    if p.state() != PetState::Dance {
+        return (false, 0);
+    }
+    let progress = (p.state_elapsed_ms() as f64 / pet::DANCE_MS as f64).min(1.0);
+    let hop = ((progress * std::f64::consts::PI * 3.0).sin().abs() * 7.0).round() as i32;
+    (progress > 0.5, hop)
 }
 
 impl PetApp {
@@ -125,6 +237,270 @@ impl PetApp {
             high_load: self.avatar.frame_count("highLoad"),
             sleep: self.avatar.frame_count("sleep"),
         }
+    }
+
+    fn is_dog(&self) -> bool {
+        self.current_pack_id == "dog"
+    }
+
+    /// Create the companion cat window if the dog is the active avatar.
+    fn ensure_companion(&mut self) {
+        if !self.is_dog() || self.companion.is_some() {
+            return;
+        }
+        let cat_avatar = match avatar::load_embedded_by_id("pixel-cat") {
+            Ok(a) => a,
+            Err(e) => {
+                storage::log_line(
+                    &self.data_dir,
+                    &format!("companion cat failed to load: {e}"),
+                );
+                return;
+            }
+        };
+        let fw = cat_avatar.frame_width() as i32;
+        let fh = cat_avatar.frame_height() as i32;
+        let (lo, hi) = self.pet.bounds();
+        let ahead = if self.pet.facing_right() { 70 } else { -70 };
+        let start_x = (self.pet.x() + ahead).clamp(lo, hi.max(lo));
+        let mut cat = Pet::new(start_x, lo, hi);
+        cat.set_speed(46.0);
+        cat.set_facing_right(self.pet.facing_right());
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+        let (cx, cy) = self.current_draw_pos();
+        let hwnd = match win32::create_window(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+            w!("DesktopPetCompanion"),
+            w!("Desktop Pet Companion"),
+            WS_POPUP,
+            cx + ahead,
+            cy,
+            fw,
+            fh,
+            None,
+            0,
+            Some(instance),
+            None,
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                storage::log_line(&self.data_dir, &format!("create companion failed: {e}"));
+                return;
+            }
+        };
+        self.companion = Some(CompanionState {
+            hwnd,
+            painter: None,
+            frame: Vec::new(),
+            pet: cat,
+            avatar: cat_avatar,
+        });
+        // First snuggle encounter comes soon after the dog appears.
+        self.roam_ms = 14_000;
+        self.refresh_visibility();
+        self.companion_redraw();
+    }
+
+    fn destroy_companion(&mut self) {
+        self.encounter = None;
+        self.roam_ms = 0;
+        if let Some(mut c) = self.companion.take() {
+            if let Some(mut p) = c.painter.take() {
+                p.cleanup();
+            }
+            let _ = unsafe { DestroyWindow(c.hwnd) };
+        }
+    }
+
+    /// Advance + paint the companion cat (called from the pet tick).
+    fn companion_tick(&mut self) {
+        let Some(c) = &mut self.companion else { return };
+        let (lo, hi) = self.pet.bounds();
+        c.pet.set_bounds(lo, hi);
+        let counts = counts_for_avatar(&c.avatar);
+        c.pet.step(ANIM_MS, counts, c.avatar.fps());
+        self.companion_redraw();
+    }
+
+    fn companion_redraw(&mut self) {
+        // Phase 1: render the frame (mutable companion only).
+        let (hwnd, pet_x, fw, fh, hop);
+        {
+            let Some(c) = &mut self.companion else { return };
+            fw = c.avatar.frame_width() as i32;
+            fh = c.avatar.frame_height() as i32;
+            if !ensure_painter(&mut c.painter, fw, fh, &self.data_dir) {
+                return;
+            }
+            let mut flip = !c.pet.facing_right();
+            let (dance_flip, hop_px) = dance_offset(&c.pet);
+            if dance_flip {
+                flip = !flip;
+            }
+            hop = hop_px;
+            hwnd = c.hwnd;
+            pet_x = c.pet.x();
+            animation::render_frame_into(
+                &c.avatar,
+                c.pet.state().avatar_name(),
+                c.pet.frame(),
+                flip,
+                &mut c.frame,
+            );
+        }
+        // Phase 2: position from the pet's perch/floor context.
+        let dy = match self.perch_y() {
+            Some(y) => y,
+            None => {
+                let bottom =
+                    pet::floor_bottom_for_x(&self.monitors, pet_x + fw / 2, self.taskbar.top);
+                bottom - fh
+            }
+        } - hop;
+        // Phase 3: paint.
+        if let Some(c) = &self.companion
+            && let Some(painter) = &c.painter
+            && let Err(e) = painter.draw(hwnd, &c.frame, pet_x, dy)
+        {
+            storage::log_line(&self.data_dir, &format!("companion draw failed: {e}"));
+        }
+    }
+
+    fn start_encounter(&mut self) {
+        let Some(c) = &self.companion else { return };
+        let (lo, hi) = self.pet.bounds();
+        if hi - lo < 180 {
+            self.roam_ms = 0; // span too narrow to play in; retry next cycle
+            return;
+        }
+        let mid = ((self.pet.x() + c.pet.x()) / 2).clamp(lo + 60, hi - 60);
+        self.encounter = Some(Encounter {
+            phase: EncounterPhase::Approach,
+            elapsed_ms: 0,
+            count: self.encounters_done,
+            dog_target: mid - 26,
+            cat_target: mid + 26,
+            dog_base: 0,
+            cat_base: 0,
+        });
+        self.pet.force_state(PetState::Walk);
+        if let Some(c) = &mut self.companion {
+            c.pet.force_state(PetState::Walk);
+        }
+    }
+
+    /// One tick of snuggle-encounter choreography for dog + cat.
+    fn encounter_tick(&mut self) {
+        let Some(mut enc) = self.encounter.take() else {
+            return;
+        };
+        enc.elapsed_ms += ANIM_MS;
+        let dog_counts = counts_for_avatar(&self.avatar);
+        let dog_fps = self.avatar.fps();
+        // Keep the cat on the same surface span as the dog.
+        let (lo, hi) = self.pet.bounds();
+        if let Some(c) = &mut self.companion {
+            c.pet.set_bounds(lo, hi);
+        }
+        let advance_both = |app: &mut PetApp| {
+            app.pet.advance_animation(ANIM_MS, dog_counts, dog_fps);
+            if let Some(c) = &mut app.companion {
+                let cc = counts_for_avatar(&c.avatar);
+                let cf = c.avatar.fps();
+                c.pet.advance_animation(ANIM_MS, cc, cf);
+            }
+        };
+        match enc.phase {
+            EncounterPhase::Approach => {
+                let d_arr = move_toward(&mut self.pet, enc.dog_target, 34.0);
+                let c_arr = match &mut self.companion {
+                    Some(c) => move_toward(&mut c.pet, enc.cat_target, 54.0),
+                    None => true,
+                };
+                advance_both(self);
+                if (d_arr && c_arr) || enc.elapsed_ms >= 7000 {
+                    enc.phase = EncounterPhase::Snuggle;
+                    enc.elapsed_ms = 0;
+                    enc.dog_base = self.pet.x();
+                    enc.cat_base = self.companion.as_ref().map(|c| c.pet.x()).unwrap_or(0);
+                    self.pet.force_state(PetState::Interact);
+                    if let Some(c) = &mut self.companion {
+                        c.pet.force_state(PetState::Interact);
+                    }
+                }
+            }
+            EncounterPhase::Snuggle => {
+                let sway = ((enc.elapsed_ms as f64 / 300.0).sin() * 2.0).round() as i32;
+                self.pet.set_x(enc.dog_base + sway);
+                if let Some(c) = &mut self.companion {
+                    c.pet.set_x(enc.cat_base - sway);
+                }
+                advance_both(self);
+                if enc.elapsed_ms >= 4000 {
+                    enc.elapsed_ms = 0;
+                    if enc.count % 2 == 0 {
+                        enc.phase = EncounterPhase::DepartDog;
+                        self.pet.force_state(PetState::Walk);
+                        if let Some(c) = &mut self.companion {
+                            c.pet.force_state(PetState::Idle);
+                            c.pet.set_facing_right(self.pet.facing_right());
+                        }
+                    } else {
+                        enc.phase = EncounterPhase::DepartCat;
+                        self.pet.force_state(PetState::Idle);
+                        if let Some(c) = &mut self.companion {
+                            c.pet.force_state(PetState::Walk);
+                            self.pet.set_facing_right(c.pet.facing_right());
+                        }
+                    }
+                }
+            }
+            EncounterPhase::DepartDog => {
+                let (lo, hi) = self.pet.bounds();
+                let edge = if self.pet.facing_right() { hi } else { lo };
+                let arrived = move_toward(&mut self.pet, edge, 80.0);
+                advance_both(self);
+                if arrived || enc.elapsed_ms >= 5000 {
+                    enc.phase = EncounterPhase::Settle;
+                    enc.elapsed_ms = 0;
+                    self.pet.force_state(PetState::Idle);
+                }
+            }
+            EncounterPhase::DepartCat => {
+                let (lo, hi) = self.pet.bounds();
+                let (edge, arrived) = match &mut self.companion {
+                    Some(c) => {
+                        let e = if c.pet.facing_right() { hi } else { lo };
+                        (e, move_toward(&mut c.pet, e, 92.0))
+                    }
+                    None => (lo, true),
+                };
+                let _ = edge;
+                advance_both(self);
+                if arrived || enc.elapsed_ms >= 5000 {
+                    enc.phase = EncounterPhase::Settle;
+                    enc.elapsed_ms = 0;
+                    if let Some(c) = &mut self.companion {
+                        c.pet.force_state(PetState::Idle);
+                    }
+                }
+            }
+            EncounterPhase::Settle => {
+                advance_both(self);
+                if enc.elapsed_ms >= 2000 {
+                    self.encounters_done += 1;
+                    self.roam_ms = 0;
+                    self.pet.force_state(PetState::Walk);
+                    if let Some(c) = &mut self.companion {
+                        c.pet.force_state(PetState::Walk);
+                    }
+                    self.companion_redraw();
+                    return;
+                }
+            }
+        }
+        self.encounter = Some(enc);
+        self.companion_redraw();
     }
 
     /// Y of the pet window when standing on the floor (taskbar top / work
@@ -158,21 +534,57 @@ impl PetApp {
 
     /// Where the pet sits on its perch window (top-right of the title
     /// bar, feet overlapping the top edge), if currently perched.
-    fn perch_pos(&self) -> Option<(i32, i32)> {
-        let target = self.perch_hwnd;
+    /// Walkable span along the perch window's top edge: from its left
+    /// edge to just left of the caption buttons. None when the window
+    /// is gone/minimised or too narrow to perch on.
+    fn perch_span(&self, target: HWND) -> Option<(i32, i32, RECT)> {
         if target.0.is_null() || !win32::is_window(target) || win32::is_iconic(target) {
             return None;
         }
-        let vis = win32::dwm_visible_rect(target)
-            .map(|r| (r.right, r.top))
-            .unwrap_or_else(|| {
-                let r = win32::window_rect(target);
-                (r.right, r.top)
-            });
+        let vis = win32::dwm_visible_rect(target).unwrap_or_else(|| win32::window_rect(target));
+        let fw = self.avatar.frame_width() as i32;
+        let lo = vis.left + 2;
+        let hi = vis.right - pet::CAPTION_BUTTONS_RESERVE - fw;
+        if hi < lo {
+            return None;
+        }
+        Some((lo, hi, vis))
+    }
+
+    /// Y of the perch (top edge, clamped on-screen).
+    fn perch_y(&self) -> Option<i32> {
+        let target = self.perch_hwnd;
+        let (_, _, vis) = self.perch_span(target)?;
         let fw = self.avatar.frame_width() as i32;
         let fh = self.avatar.frame_height() as i32;
         let monitor_top = win32::monitor_rect_for_window(target).top;
-        Some(pet::perch_position(vis.0, vis.1, monitor_top, fw, fh))
+        Some(pet::perch_position(vis.right, vis.top, monitor_top, fw, fh).1)
+    }
+
+    /// Keep the pet's walk bounds synced to the perch window's top span,
+    /// shifting the pet by the window's movement (drag following).
+    fn sync_perch_bounds(&mut self) {
+        let Some((lo, hi, vis)) = self.perch_span(self.perch_hwnd) else {
+            return;
+        };
+        let delta = match self.perch_last_left {
+            Some(prev) => vis.left - prev,
+            None => 0,
+        };
+        self.pet.set_bounds(lo, hi);
+        if delta != 0 {
+            self.pet.set_x(self.pet.x() + delta);
+        }
+        self.perch_last_left = Some(vis.left);
+    }
+
+    /// End perching and restore taskbar-floor walking at the current X.
+    fn leave_perch(&mut self) {
+        self.perch_hwnd = HWND::default();
+        self.perch_last_left = None;
+        let (lo, hi) = self.walk_bounds();
+        self.pet.set_bounds(lo, hi);
+        self.pet.set_x(self.draw_x);
     }
 
     fn visible(&self) -> bool {
@@ -186,6 +598,18 @@ impl PetApp {
         unsafe {
             let _ = ShowWindow(self.hwnd, if show { SW_SHOW } else { SW_HIDE });
         }
+        if let Some(c) = &self.companion {
+            let _ = unsafe {
+                ShowWindow(
+                    c.hwnd,
+                    if show {
+                        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
+                )
+            };
+        }
         let should_run = show && !self.paused;
         if should_run && !self.anim_timer_on {
             unsafe { SetTimer(Some(self.hwnd), ANIM_TIMER, ANIM_MS, None) };
@@ -198,7 +622,11 @@ impl PetApp {
 
     fn redraw(&mut self) {
         let state = self.pet.state().avatar_name();
-        let flip = !self.pet.facing_right();
+        let mut flip = !self.pet.facing_right();
+        let (dance_flip, hop) = dance_offset(&self.pet);
+        if dance_flip {
+            flip = !flip;
+        }
         let frame_index = self.pet.frame();
         animation::render_frame_into(
             &self.avatar,
@@ -209,26 +637,11 @@ impl PetApp {
         );
         let w = self.avatar.frame_width() as i32;
         let h = self.avatar.frame_height() as i32;
-        let needs_painter = match &self.painter {
-            Some(p) => !p.matches(w, h),
-            None => true,
-        };
-        if needs_painter {
-            if let Some(mut old) = self.painter.take() {
-                old.cleanup();
-            }
-            match win32::LayeredPainter::new(w, h) {
-                Ok(p) => self.painter = Some(p),
-                Err(e) => {
-                    storage::log_line(
-                        &self.data_dir,
-                        &format!("LayeredPainter create failed: {e}"),
-                    );
-                    return;
-                }
-            }
+        if !ensure_painter(&mut self.painter, w, h, &self.data_dir) {
+            return;
         }
         let (dx, dy) = self.current_draw_pos();
+        let dy = dy - hop;
         self.draw_x = dx;
         self.draw_y = dy;
         if let Some(painter) = &self.painter
@@ -255,25 +668,70 @@ impl PetApp {
                 fh,
             );
         }
-        match self.perch_pos() {
-            Some(p) => p,
+        if let Some(f) = &self.falling {
+            return (f.x, f.y.round() as i32);
+        }
+        match self.perch_y() {
+            Some(y) => (self.pet.x(), y),
             None => (self.pet.x(), self.pet_y()),
         }
     }
 
     fn tick(&mut self) {
-        // Drop a dead/minimised perch and resume walking from there.
-        if !self.perch_hwnd.0.is_null()
-            && (!win32::is_window(self.perch_hwnd) || win32::is_iconic(self.perch_hwnd))
-        {
-            let x = self.draw_x;
-            self.perch_hwnd = HWND::default();
-            self.pet.set_x(x);
+        // Perch maintenance: drop a dead/minimised/too-narrow perch,
+        // otherwise keep walk bounds synced to the window's top span
+        // (the pet paces along it and follows drags).
+        if !self.perch_hwnd.0.is_null() {
+            if self.perch_span(self.perch_hwnd).is_none() {
+                self.leave_perch();
+            } else {
+                self.sync_perch_bounds();
+            }
+        }
+        if self.encounter.is_some() && self.pet.mode() != behavior::PetMode::Normal {
+            self.encounter = None; // Sleep/HighLoad takes over from playtime
+        }
+        if self.encounter.is_some() {
+            self.encounter_tick();
+            self.redraw();
+            return;
         }
         let counts = self.counts();
         let fps = self.avatar.fps();
         self.pet.step(ANIM_MS, counts, fps);
+        self.update_falling();
+        self.companion_tick();
+        if self.is_dog()
+            && self.companion.is_some()
+            && self.pet.mode() == behavior::PetMode::Normal
+            && self.falling.is_none()
+            && self.drag.is_none()
+        {
+            self.roam_ms += ANIM_MS;
+            if self.roam_ms >= ENCOUNTER_INTERVAL_MS {
+                self.start_encounter();
+            }
+        }
         self.redraw();
+    }
+
+    /// Gravity after a drag-drop onto empty space: accelerate downward
+    /// until the pet reaches its monitor floor, then resume walking.
+    fn update_falling(&mut self) {
+        {
+            let Some(f) = &mut self.falling else { return };
+            let dt = ANIM_MS as f64 / 1000.0;
+            f.vy = (f.vy + 1400.0 * dt).min(1100.0);
+            f.y += f.vy * dt;
+        }
+        let (fx, fy) = match &self.falling {
+            Some(f) => (f.x, f.y),
+            None => return,
+        };
+        if fy >= self.floor_y(fx) as f64 {
+            self.falling = None;
+            self.pet.set_x(fx);
+        }
     }
 
     /// Sample CPU/RAM and the shell busy state; drive Sleep/HighLoad modes.
@@ -345,8 +803,10 @@ impl PetApp {
             return;
         }
         let scratch = self.scratchpad.as_ref().map(|s| s.hwnd);
-        if win32::is_perchable(hwnd, self.hwnd, scratch) {
+        if win32::is_perchable(hwnd, self.hwnd, scratch) && self.perch_span(hwnd).is_some() {
             self.perch_hwnd = hwnd;
+            self.perch_last_left = None;
+            self.sync_perch_bounds();
             self.redraw();
         }
     }
@@ -354,9 +814,7 @@ impl PetApp {
     fn toggle_perch(&mut self) {
         self.settings.perch_enabled = !self.settings.perch_enabled;
         if !self.settings.perch_enabled {
-            let x = self.draw_x;
-            self.perch_hwnd = HWND::default();
-            self.pet.set_x(x);
+            self.leave_perch();
         } else if let Some(fg) = {
             let fg = win32::foreground_window();
             (!fg.0.is_null()).then_some(fg)
@@ -453,7 +911,16 @@ impl PetApp {
         if let Err(e) = win32::move_window(self.hwnd, self.pet.x(), self.pet_y(), w, h) {
             storage::log_line(&self.data_dir, &format!("resize pet window failed: {e}"));
         }
+        if !self.perch_hwnd.0.is_null() {
+            self.sync_perch_bounds();
+        }
         self.redraw();
+        // Companion cat appears only while the dog is the active avatar.
+        if self.is_dog() {
+            self.ensure_companion();
+        } else {
+            self.destroy_companion();
+        }
     }
 
     // --- Scratchpad (Sprint 2) ---
@@ -713,11 +1180,11 @@ impl PetApp {
                 let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, wide.get("Layout"));
             }
             let autostart_label = format!(
-                "{} Start with Windows",
+                "Start with Windows ({})",
                 if self.settings.start_with_windows {
-                    "• "
+                    "On"
                 } else {
-                    ""
+                    "Off"
                 }
             );
             let _ = AppendMenuW(menu, MF_STRING, MENU_AUTOSTART, wide.get(&autostart_label));
@@ -881,6 +1348,24 @@ unsafe extern "system" fn foreground_hook_proc(
     }
 }
 
+/// Companion window proc: painting is driven externally via
+/// `UpdateLayeredWindow`; this window is fully click-through.
+unsafe extern "system" fn companion_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    unsafe {
+        match msg {
+            windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND => {
+                windows::Win32::Foundation::LRESULT(1)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -931,6 +1416,9 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 // Begin a potential drag; the up-button decides click vs drag.
+                app.encounter = None;
+                app.roam_ms = 0;
+                app.falling = None;
                 let cur = win32::cursor_pos();
                 app.drag = Some(DragState {
                     start_x: cur.x,
@@ -961,19 +1449,39 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(d) = app.drag.take() {
                     let _ = ReleaseCapture();
                     if d.moved {
-                        // Drop: leave any perch, resume on the floor below.
+                        // Drop onto whatever is under the cursor: a
+                        // perchable window catches the pet; otherwise it
+                        // falls with gravity to the taskbar floor.
                         let cur = win32::cursor_pos();
                         let fw = app.avatar.frame_width() as i32;
                         let fh = app.avatar.frame_height() as i32;
-                        let (dx, _) = pet::clamp_to_union(
+                        let (dx, dy) = pet::clamp_to_union(
                             &app.monitors,
                             cur.x - d.offset_x,
                             cur.y - d.offset_y,
                             fw,
                             fh,
                         );
-                        app.perch_hwnd = HWND::default();
-                        app.pet.set_x(dx);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        let under = win32::window_from_point(cur);
+                        app.refresh_visibility();
+                        let scratch = app.scratchpad.as_ref().map(|s| s.hwnd);
+                        if app.settings.perch_enabled
+                            && win32::is_perchable(under, app.hwnd, scratch)
+                            && app.perch_span(under).is_some()
+                        {
+                            app.perch_hwnd = under;
+                            app.perch_last_left = None;
+                            app.sync_perch_bounds();
+                            app.pet.set_x(dx);
+                        } else {
+                            app.leave_perch();
+                            app.falling = Some(FallingState {
+                                x: dx,
+                                y: dy as f64,
+                                vy: 0.0,
+                            });
+                        }
                         app.redraw();
                     } else {
                         // Plain click: interact + toggle scratchpad.
@@ -1041,6 +1549,7 @@ unsafe extern "system" fn wnd_proc(
             WM_ERASEBKGND => windows::Win32::Foundation::LRESULT(1),
             WM_DESTROY => {
                 app.close_scratchpad();
+                app.destroy_companion();
                 win32::unregister_hotkey(hwnd, HOTKEY_ID);
                 win32::unhook_foreground_hook(app.win_event_hook);
                 let _ = KillTimer(Some(hwnd), ANIM_TIMER);
@@ -1221,6 +1730,22 @@ fn run() -> i32 {
             storage::log_line(&data_dir, "RegisterClassW(Scratchpad) failed");
             return 1;
         }
+        let companion_class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(companion_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: HICON::default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH::default(),
+            lpszMenuName: windows::core::PCWSTR::null(),
+            lpszClassName: w!("DesktopPetCompanion"),
+        };
+        if RegisterClassW(&companion_class) == 0 {
+            storage::log_line(&data_dir, "RegisterClassW(Companion) failed");
+            return 1;
+        }
 
         let app = Box::new(PetApp {
             hwnd: HWND::default(),
@@ -1244,6 +1769,12 @@ fn run() -> i32 {
             load_monitor: behavior::LoadMonitor::new(),
             prev_times: None,
             perch_hwnd: HWND::default(),
+            perch_last_left: None,
+            falling: None,
+            companion: None,
+            encounter: None,
+            roam_ms: 0,
+            encounters_done: 0,
             win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK::default(),
             draw_x: start_x,
             draw_y: start_y,
@@ -1281,6 +1812,7 @@ fn run() -> i32 {
             storage::log_line(&data_dir, "Shell_NotifyIconW(NIM_ADD) failed");
         }
         app_ref.refresh_visibility();
+        app_ref.ensure_companion();
         PET_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
         app_ref.win_event_hook = win32::install_foreground_hook(Some(foreground_hook_proc));
         if app_ref.win_event_hook.is_invalid() {

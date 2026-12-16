@@ -6,6 +6,66 @@ verification → next. Numbers come from the measurement protocol in
 
 ---
 
+## Sprint 5 — 2026-12-15 — Perch-walking, gravity drops, dance, dog+cat (v0.5.0)
+
+**Owner reports addressed:** pet "stuck in place" / not walking on windows;
+drop-the-pet-anywhere (windows + gravity to taskbar); dance idle animation;
+dog avatar chased by a cat; startup toggle discoverability; cat/dog walking
+backwards (all spotted by the owner).
+
+**Diagnosis (from the owner's `pet.log`):** telemetry was flapping into
+HighLoad on single-sample CPU spikes (repeated 75–100% readings), pinning
+the pet in its exertion pose instead of walking; and a perched pet was
+drawn at a static perch point while its walk logic ran invisibly underneath.
+
+**Done:**
+- Anti-flap: HighLoad entry now needs 2 consecutive over-threshold samples
+  per metric (streak counters reset on latch entry/exit — caught by a new
+  test case). Exit behaviour unchanged.
+- Perch-walking: while perched, walk bounds sync to the window's top span
+  (caption reserve respected) and shift with window drags, so the pet paces
+  along title bars and follows moves — instead of sitting static.
+- Drop-on-window + gravity: on drag release, the pet hit-tests the window
+  under the cursor (itself hidden for the test); a perchable window catches
+  it (lands and walks there), otherwise it falls with gravity (1400px/s²,
+  capped) to its monitor floor and resumes walking.
+- Dance: every other idle pause ends in a 1.6s hop-and-spin flourish
+  (Y bounce + mid-dance flip over idle frames), unit-tested cycle.
+- Happy Dog avatar (generated, embedded as 4th built-in) + companion cat:
+  selecting the dog spawns a click-through companion window running the
+  embedded Pixel Cat at higher speed on the same surface (floor or perch
+  span); switching away destroys it. Verified: companion exists only with
+  the dog, moves faster than the dog (dx −60 vs −36 in the same window).
+- Snuggle encounters (owner request, added before release): every ~20s of
+  roaming the pair converge, snuggle nose-to-nose with paw-up frames and a
+  gentle sway for 4s, then take turns getting up and running off (dog on
+  even encounters, cat on odd — count-parity driven). Live-verified: the
+  pair came together (screenshot pile-up) and the dog departed while the
+  cat stayed; the cat-departure branch is the symmetric code path.
+- Facing fix: cat/dog sheets are now generated mirrored to face right
+  (engine convention); avatar spec documents the convention. Screenshot-
+  verified head-leading in both travel directions.
+- Startup toggle: pre-existing since v0.2.0 (tray, opt-in, HKCU Run);
+  label now reads "Start with Windows (On/Off)". Re-verified live:
+  toggle-on writes the quoted exe path + setting true, toggle-off removes
+  both; original registry state restored after QA.
+- Clarification for the owner: the "spammy notepads" were their own
+  Notepad windows with the pet perched on them (QA used disposable Tk
+  windows); tray → "Perch on active window" toggle disables perching.
+
+**Verification:** fmt/clippy clean · `cargo test` **33 passed** · release
+build OK. Message-only QA (no new test windows): perch-walk x-range 96px
+at constant perch Y over 6s; gravity fall bottoms 366→1032 accelerating;
+drop landed perched on a window edge mid-screen (screenshot); dog+cat
+chase screenshots; idle spot-check within budget (see Sprint 4 note on
+variance). Dance is unit-verified (state cycle) — hop rendering shares the
+walk draw path.
+
+**Next:** parking lot only; manual-check backlog unchanged (Explorer drag,
+DND live trigger, elevated window, two-monitor crossing).
+
+---
+
 ## Sprint 4.1 hotfix — 2026-12-15 — Embed all avatar packs (v0.4.1)
 
 **Bug (owner-reported):** tray Avatar menu showed only Retro Robot on a

@@ -6,6 +6,31 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+### Added
+- **Happy Dog** avatar — with a companion **cat that runs ahead of it**:
+  pick the dog and a cat companion appears on its own little window,
+  ranging ahead at a faster pace (the dog gives chase).
+- **Drag the pet onto windows**: drop it on a window and it lands and
+  perches there; drop it on empty space/taskbar and it falls with gravity
+  to the floor. (Building on Sprint 4's grab-to-move.)
+- **Dance**: every other idle pause ends in a little hop-and-spin flourish.
+- **Snuggle encounters**: with the dog active, the cat periodically comes
+  over, they snuggle together (paws up, swaying), then take turns getting
+  up and running off — the dog one time, the cat the next.
+
+### Fixed
+- **"Stuck" pet**: while perched, the pet now *walks along* the window's
+  top edge instead of sitting static; and HighLoad animation now requires
+  two consecutive over-threshold samples, so single CPU spikes on busy
+  machines no longer pin the pet in its exertion pose.
+- **Cat/dog walking backwards**: side-profile sprites are now generated
+  facing right (the engine's convention), so the cat and dog lead with
+  their heads in both directions.
+- Tray menu now spells out **Start with Windows (On/Off)** instead of a
+  bare bullet (the toggle itself has existed since v0.2.0).
+
 ## [0.4.1] - 2026-12-15
 
 ### Fixed

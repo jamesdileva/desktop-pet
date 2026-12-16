@@ -15,7 +15,7 @@ pub const EMBEDDED_PACK_ID: &str = "";
 /// Ids of the avatar packs embedded in the binary, in tray-menu order.
 /// v0.4.1: cat/ghost were previously shipped only as loose repo folders,
 /// so a downloaded exe alone showed just the robot.
-pub const EMBEDDED_IDS: &[&str] = &["default-robot", "pixel-cat", "tiny-ghost"];
+pub const EMBEDDED_IDS: &[&str] = &["default-robot", "pixel-cat", "tiny-ghost", "dog"];
 
 const EMBEDDED_MANIFEST: &str = include_str!("../assets/avatars/default-robot/avatar.json");
 const EMBEDDED_PNG: &[u8] = include_bytes!("../assets/avatars/default-robot/robot_sheet.png");
@@ -23,11 +23,14 @@ const CAT_MANIFEST: &str = include_str!("../assets/avatars/pixel-cat/avatar.json
 const CAT_PNG: &[u8] = include_bytes!("../assets/avatars/pixel-cat/cat_sheet.png");
 const GHOST_MANIFEST: &str = include_str!("../assets/avatars/tiny-ghost/avatar.json");
 const GHOST_PNG: &[u8] = include_bytes!("../assets/avatars/tiny-ghost/ghost_sheet.png");
+const DOG_MANIFEST: &str = include_str!("../assets/avatars/dog/avatar.json");
+const DOG_PNG: &[u8] = include_bytes!("../assets/avatars/dog/dog_sheet.png");
 
 const EMBEDDED_SPECS: &[(&str, &str, &[u8])] = &[
     ("default-robot", EMBEDDED_MANIFEST, EMBEDDED_PNG),
     ("pixel-cat", CAT_MANIFEST, CAT_PNG),
     ("tiny-ghost", GHOST_MANIFEST, GHOST_PNG),
+    ("dog", DOG_MANIFEST, DOG_PNG),
 ];
 
 /// True for built-in pack ids (including the legacy "" robot alias).
@@ -359,7 +362,7 @@ mod tests {
 
     #[test]
     fn all_embedded_packs_load_and_validate() {
-        assert_eq!(EMBEDDED_IDS.len(), 3);
+        assert_eq!(EMBEDDED_IDS.len(), 4);
         for id in EMBEDDED_IDS {
             let avatar = load_embedded_by_id(id).expect("embedded pack must load");
             assert_eq!(avatar.frame_count("walk"), 6, "{id}");
@@ -377,7 +380,10 @@ mod tests {
             .into_iter()
             .map(|(_, n)| n)
             .collect();
-        assert_eq!(names, ["Retro Robot", "Pixel Cat", "Tiny Ghost"]);
+        assert_eq!(
+            names,
+            ["Retro Robot", "Pixel Cat", "Tiny Ghost", "Happy Dog"]
+        );
         assert!(load_embedded_by_id("nope").is_err());
     }
 

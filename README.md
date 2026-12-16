@@ -6,7 +6,7 @@ games/video, pops out a scratchpad on click, and arranges your windows
 one-click on right-click. Single native `.exe` — no installer, no runtime,
 no telemetry.
 
-> **Status: v0.4.1 released (Sprint 4 + avatar-embedding hotfix).**
+> **Status: v0.5.0 released (Sprint 5).**
 > Download `desktop-pet.exe` from
 > [Releases](https://github.com/jamesdileva/desktop-pet/releases) — one file,
 > just run it. Measured idle footprint: ~12–17 MB RAM, ~0% CPU (see worklog).
@@ -32,6 +32,13 @@ Full reasoning and trade-offs: [docs/architecture.md](docs/architecture.md) ·
   5-row checklist, drag-&-drop file capture onto the pet, one-click window
   layouts from the tray Layout menu (50/50, 70% centre, 70/30, minimise
   others), opt-in "Start with Windows" (off by default).
+- **Sprint 5 (v0.5) — done:** the pet walks along window title bars while
+  perched (no longer sits static), drag-and-drop onto windows with gravity
+  falls to the taskbar elsewhere, a little dance flourish in its idle
+  cycle, anti-flap load detection, a **Happy Dog** avatar whose chosen
+  form is chased by a companion cat (they periodically snuggle up together,
+  then take turns running off), and cat/dog sprites that now face their
+  direction of travel.
 - **Sprint 3 (v0.3) — done:** reactions to CPU/RAM load (exertion animation;
   sleep animation while Windows reports busy/DND), perching on the active
   window's title bar and following it when dragged (toggleable, on by
