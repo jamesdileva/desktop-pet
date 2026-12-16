@@ -1,0 +1,29 @@
+# Rust build output (Cargo.lock IS committed — this is an application)
+target/
+**/*.rs.bk
+
+# Release artefacts — distributed via GitHub Releases, never committed
+*.exe
+*.dll
+*.pdb
+*.dmp
+dist/
+release/
+SHA256SUMS.txt
+
+# Runtime state lives in %LocalAppData%\DesktopPet\ — never in the repo
+scratchpad.md
+checklist.json
+settings.json
+pet.log
+
+# Editor / tooling
+.vscode/
+.idea/
+*.swp
+*~
+
+# Windows / macOS noise
+Thumbs.db
+Desktop.ini
+.DS_Store
