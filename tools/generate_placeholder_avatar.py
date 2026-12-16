@@ -34,6 +34,16 @@ LIGHT = (255, 107, 107, 255)     # red antenna light
 ACCENT = (255, 209, 102, 255)    # chest light / buttons
 WATER = (102, 178, 255, 255)     # sweat drops
 WHITE = (255, 255, 255, 255)
+# Cat palette
+FUR = (242, 166, 90, 255)
+FUR_DARK = (214, 132, 60, 255)
+CREAM = (255, 240, 214, 255)
+PINK = (255, 150, 168, 255)
+DARK = (40, 34, 30, 255)
+# Ghost palette
+GHOST_BODY = (238, 243, 255, 255)
+GHOST_SHADE = (196, 209, 240, 255)
+GHOST_BLUSH = (255, 170, 190, 255)
 
 
 def blank():
@@ -112,6 +122,121 @@ def robot(g, bob=0, eye_open=True, arm_wave=0, sweat=0, leg_phase=0,
         px(g, dx + 1, dy + 2 + bob // 2, WATER)
 
 
+def _sweat(g, idx, bob=0):
+    drops = [(10, 12), (38, 16), (11, 24), (37, 28)]
+    dx, dy = drops[(idx - 1) % len(drops)]
+    for ox, oy in [(0, 0), (0, 1), (0, 2), (-1, 2), (1, 2)]:
+        px(g, dx + ox, dy + oy + bob // 2, WATER)
+
+
+def cat(g, bob=0, leg_phase=0, asleep=False, eye_open=True, paw_up=False,
+        sweat=0, mouth_open=False):
+    """Pixel cat: orange tabby side-on body with head at the left."""
+    # tail (right side), tip height alternates while walking
+    tip = 26 + (3 if leg_phase else 0) + bob
+    rect(g, 36, 32 + bob, 38, 40 + bob, FUR_DARK)
+    rect(g, 38, tip, 41, tip + 2, FUR_DARK)
+    px(g, 41, tip - 2, CREAM)
+    # legs/paws (stride alternates)
+    s = 2 if leg_phase else 0
+    rect(g, 20 - s, 38 + bob, 23 - s, 43 + bob, FUR)
+    rect(g, 19 - s, 43 + bob, 24 - s, 44 + bob, CREAM)
+    rect(g, 30 + (2 - s), 38 + bob, 33 + (2 - s), 43 + bob, FUR)
+    rect(g, 29 + (2 - s), 43 + bob, 34 + (2 - s), 44 + bob, CREAM)
+    # raised paw (interact)
+    if paw_up:
+        rect(g, 31, 20 + bob, 34, 25 + bob, FUR)
+        rect(g, 30, 16 + bob, 35, 20 + bob, CREAM)
+        rect(g, 31, 17 + bob, 32, 18 + bob, PINK)
+        rect(g, 33, 17 + bob, 34, 18 + bob, PINK)
+    else:
+        rect(g, 17 - s, 34 + bob, 20 - s, 39 + bob, FUR)
+    # body
+    rect(g, 15, 27 + bob, 35, 38 + bob, FUR)
+    rect(g, 19, 32 + bob, 31, 37 + bob, CREAM)
+    rect(g, 24, 27 + bob, 26, 31 + bob, FUR_DARK)  # tabby stripe
+    rect(g, 30, 27 + bob, 31, 30 + bob, FUR_DARK)
+    # head
+    rect(g, 9, 10 + bob, 24, 25 + bob, FUR)
+    rect(g, 11, 20 + bob, 22, 25 + bob, CREAM)  # muzzle
+    # ears (triangles with pink inners)
+    for ex in (9, 20):
+        px(g, ex + 1, 5 + bob, FUR)
+        rect(g, ex + 1, 6 + bob, ex + 2, 8 + bob, FUR)
+        rect(g, ex + 1, 6 + bob, ex + 1, 7 + bob, PINK)
+        px(g, ex + 4, 8 + bob, FUR)
+    rect(g, 15, 10 + bob, 16, 13 + bob, FUR_DARK)  # forehead stripe
+    # eyes
+    if asleep or not eye_open:
+        rect(g, 12, 16 + bob, 15, 16 + bob, DARK)
+        rect(g, 19, 16 + bob, 22, 16 + bob, DARK)
+    else:
+        rect(g, 12, 14 + bob, 15, 17 + bob, DARK)
+        rect(g, 19, 14 + bob, 22, 17 + bob, DARK)
+        px(g, 13, 15 + bob, WHITE)
+        px(g, 20, 15 + bob, WHITE)
+    # nose + mouth
+    rect(g, 16, 20 + bob, 18, 21 + bob, PINK)
+    if mouth_open:
+        rect(g, 16, 23 + bob, 18, 24 + bob, DARK)
+    else:
+        rect(g, 15, 23 + bob, 19, 23 + bob, DARK)
+    # whiskers
+    for wx, wy in [(4, 19), (5, 21), (4, 23), (26, 19), (25, 21), (26, 23)]:
+        px(g, wx, wy + bob, CREAM)
+    if sweat:
+        _sweat(g, sweat, bob)
+
+
+def ghost(g, bob=0, wave=0, asleep=False, eye_open=True, arm_wave=0,
+          sweat=0, mouth_open=False):
+    """Tiny ghost: domed body, wavy hem, floats (walk = bobbing drift)."""
+    # body with scalloped hem (hem wave phase shifts per frame)
+    for x in range(16, 32):
+        bottom = 38 + ((x // 4 + wave) % 2) * 3 + bob
+        for y in range(12, bottom + 1):
+            px(g, x, y, GHOST_BODY)
+    rect(g, 20, 8 + bob, 27, 11 + bob, GHOST_BODY)   # dome top
+    rect(g, 18, 9 + bob, 19, 12 + bob, GHOST_BODY)
+    rect(g, 28, 9 + bob, 29, 12 + bob, GHOST_BODY)
+    rect(g, 29, 14 + bob, 31, 36 + bob, GHOST_SHADE)  # right shading
+    # arms
+    rect(g, 11, 26 + bob, 15, 29 + bob, GHOST_BODY)
+    if arm_wave:
+        w = arm_wave % 2
+        rect(g, 33 - w, 16 + bob, 36 - w, 19 + bob, GHOST_BODY)
+        rect(g, 32 - w, 20 + bob, 35 - w, 24 + bob, GHOST_BODY)
+    else:
+        rect(g, 32, 26 + bob, 36, 29 + bob, GHOST_BODY)
+    # face
+    if asleep:
+        rect(g, 20, 20 + bob, 23, 20 + bob, DARK)
+        rect(g, 26, 20 + bob, 29, 20 + bob, DARK)
+        rect(g, 23, 26 + bob, 25, 26 + bob, DARK)
+    elif eye_open:
+        rect(g, 20, 17 + bob, 23, 21 + bob, DARK)
+        rect(g, 26, 17 + bob, 29, 21 + bob, DARK)
+        px(g, 21, 18 + bob, WHITE)
+        px(g, 27, 18 + bob, WHITE)
+        if mouth_open:
+            rect(g, 23, 24 + bob, 25, 26 + bob, DARK)
+        else:
+            rect(g, 22, 25 + bob, 26, 25 + bob, DARK)
+    else:  # strained (highLoad): squeezed eyes + gritted teeth
+        rect(g, 20, 19 + bob, 23, 19 + bob, DARK)
+        rect(g, 26, 19 + bob, 29, 19 + bob, DARK)
+        rect(g, 26, 15 + bob, 29, 15 + bob, DARK)
+        rect(g, 20, 15 + bob, 23, 15 + bob, DARK)
+        rect(g, 22, 24 + bob, 26, 26 + bob, WHITE)
+        rect(g, 22, 24 + bob, 22, 26 + bob, DARK)
+        rect(g, 26, 24 + bob, 26, 26 + bob, DARK)
+    if arm_wave and eye_open:
+        rect(g, 18, 23 + bob, 19, 24 + bob, GHOST_BLUSH)
+        rect(g, 28, 23 + bob, 29, 24 + bob, GHOST_BLUSH)
+    if sweat:
+        _sweat(g, sweat, bob)
+
+
 def draw_z(g, n, x, y):
     """Tiny pixel 'Z' for the sleep state; n grows with the frame index."""
     pat = [(0, 0), (1, 0), (2, 0), (1, 1), (0, 2), (1, 2), (2, 2)]
@@ -119,8 +244,34 @@ def draw_z(g, n, x, y):
         px(g, x + dx * (n + 1) - n, y + dy * (n + 1) - n * 2, WHITE)
 
 
-def frame_for(state, idx):
+def frame_for(state, idx, artist="robot"):
     g = blank()
+    if artist == "cat":
+        if state == "idle":
+            cat(g, bob=idx % 2, eye_open=(idx % 4 != 3))
+        elif state == "walk":
+            cat(g, bob=idx % 2, leg_phase=idx % 2)
+        elif state == "sleep":
+            cat(g, bob=0, asleep=True)
+            draw_z(g, idx + 1, x=34, y=10)
+        elif state == "highLoad":
+            cat(g, bob=idx % 2, eye_open=False, sweat=idx + 1, leg_phase=idx % 2)
+        elif state == "interact":
+            cat(g, bob=0, paw_up=True, mouth_open=True)
+        return g
+    if artist == "ghost":
+        if state == "idle":
+            ghost(g, bob=idx % 2, wave=idx, eye_open=(idx % 4 != 3))
+        elif state == "walk":
+            ghost(g, bob=idx % 2, wave=idx)
+        elif state == "sleep":
+            ghost(g, bob=0, wave=idx, asleep=True)
+            draw_z(g, idx + 1, x=34, y=10)
+        elif state == "highLoad":
+            ghost(g, bob=idx % 2, wave=idx, eye_open=False, sweat=idx + 1)
+        elif state == "interact":
+            ghost(g, bob=0, wave=idx, arm_wave=idx + 1, mouth_open=True)
+        return g
     if state == "idle":
         robot(g, bob=idx % 2, eye_open=(idx % 4 != 3))
     elif state == "walk":
@@ -135,12 +286,12 @@ def frame_for(state, idx):
     return g
 
 
-def build_sheet():
+def build_sheet(artist="robot"):
     """Return rows of RGBA tuples for the whole sheet."""
     sheet = [[CLEAR] * W for _ in range(H)]
     for state, (row, count) in STATES.items():
         for i in range(count):
-            f = frame_for(state, i)
+            f = frame_for(state, i, artist)
             for y in range(FH):
                 for x in range(FW):
                     sheet[row * FH + y][i * FW + x] = f[y][x]
@@ -173,21 +324,31 @@ def ico_bytes(png_data, size=48):
     return header + entry + png_data
 
 
+PACKS = [
+    # (folder, display name, sheet filename, artist)
+    ("default-robot", "Retro Robot", "robot_sheet.png", "robot"),
+    ("pixel-cat", "Pixel Cat", "cat_sheet.png", "cat"),
+    ("tiny-ghost", "Tiny Ghost", "ghost_sheet.png", "ghost"),
+]
+
+
 def main():
-    out_dir = Path(__file__).resolve().parent.parent / "assets" / "avatars" / "default-robot"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "robot_sheet.png").write_bytes(png_bytes(build_sheet()))
-    manifest = {
-        "name": "Retro Robot",
-        "frameWidth": FW,
-        "frameHeight": FH,
-        "fps": 10,
-        "spriteSheet": "robot_sheet.png",
-        "states": {name: {"row": row, "frames": n} for name, (row, n) in STATES.items()},
-    }
-    (out_dir / "avatar.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {out_dir / 'robot_sheet.png'} ({W}x{H})")
-    print(f"wrote {out_dir / 'avatar.json'}")
+    base = Path(__file__).resolve().parent.parent / "assets" / "avatars"
+    for folder, display_name, sheet_name, artist in PACKS:
+        out_dir = base / folder
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / sheet_name).write_bytes(png_bytes(build_sheet(artist)))
+        manifest = {
+            "name": display_name,
+            "frameWidth": FW,
+            "frameHeight": FH,
+            "fps": 10,
+            "spriteSheet": sheet_name,
+            "states": {name: {"row": row, "frames": n} for name, (row, n) in STATES.items()},
+        }
+        (out_dir / "avatar.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {out_dir / sheet_name} ({W}x{H})")
+        print(f"wrote {out_dir / 'avatar.json'}")
     # Exe icon: idle frame 0 as a 48x48 PNG-embedded .ico at the repo root.
     idle0 = frame_for("idle", 0)
     ico_path = Path(__file__).resolve().parent.parent / "desktop-pet.ico"

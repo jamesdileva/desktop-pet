@@ -1,7 +1,9 @@
 //! One-click window layouts. Rectangle math is pure (unit-tested);
 //! applying it uses the typed helpers in `win32`.
 
+use crate::storage;
 use crate::win32;
+use std::path::Path;
 use windows::Win32::Foundation::{HWND, RECT};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,7 +99,7 @@ pub fn outer_for_desired_visible(desired: RectI, outer: RectI, visible: RectI) -
 /// Apply a layout preset. `active` is the window that was foreground when
 /// the menu opened (captured by the caller before the menu steals focus);
 /// `pet`/`scratchpad` windows are never moved.
-pub fn apply(kind: LayoutKind, pet: HWND, scratchpad: Option<HWND>, active: HWND) {
+pub fn apply(kind: LayoutKind, pet: HWND, scratchpad: Option<HWND>, active: HWND, data_dir: &Path) {
     let target = if active.0.is_null() || active == pet || Some(active) == scratchpad {
         pet
     } else {
@@ -117,34 +119,50 @@ pub fn apply(kind: LayoutKind, pet: HWND, scratchpad: Option<HWND>, active: HWND
     match kind {
         LayoutKind::Split50 => {
             let (left, right) = halves(work);
-            place(windows[0], left);
+            place(windows[0], left, data_dir);
             if let Some(second) = windows.get(1) {
-                place(*second, right);
+                place(*second, right, data_dir);
             }
         }
         LayoutKind::Center70 => {
-            place(active_eligible, centered_fraction(work, 7, 10));
+            place(active_eligible, centered_fraction(work, 7, 10), data_dir);
         }
         LayoutKind::MainSidebar7030 => {
             let (main_area, side_area) = left_fraction(work, 7, 10);
-            place(active_eligible, main_area);
+            place(active_eligible, main_area, data_dir);
             if let Some(second) = windows.iter().find(|w| **w != active_eligible) {
-                place(*second, side_area);
+                place(*second, side_area, data_dir);
             }
         }
         LayoutKind::MinimizeOthers => {
             for w in windows {
                 if w != active_eligible {
-                    win32::minimize_window(w);
+                    if win32::is_elevated_window(w) {
+                        storage::log_line(
+                            data_dir,
+                            &format!("layout: skipped minimizing elevated window {w:?}"),
+                        );
+                    } else {
+                        win32::minimize_window(w);
+                    }
                 }
             }
         }
     }
 }
 
-fn place(hwnd: HWND, desired_visible: RectI) {
+fn place(hwnd: HWND, desired_visible: RectI, data_dir: &Path) {
+    if win32::is_elevated_window(hwnd) {
+        // UIPI: a non-elevated process cannot move elevated windows.
+        // Skip cleanly (never half-move) and say so in the log.
+        storage::log_line(
+            data_dir,
+            &format!("layout: skipped elevated window {hwnd:?}"),
+        );
+        return;
+    }
     if win32::is_zoomed(hwnd) {
-        win32::restore_window(hwnd);
+        win32::restore_window(hwnd); // restores and waits to settle
     }
     let outer = RectI::from_rect(win32::window_rect(hwnd));
     let visible = win32::dwm_visible_rect(hwnd)

@@ -21,17 +21,18 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
     GetWindowLongPtrW, HICON, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDI_APPLICATION, KillTimer,
     LoadCursorW, LoadIconW, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW,
     SW_HIDE, SW_SHOW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND,
-    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCCREATE, WM_NCHITTEST,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCCREATE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -68,6 +69,15 @@ const BM_GETCHECK: u32 = 240;
 const BM_SETCHECK: u32 = 241;
 const BST_CHECKED_VALUE: usize = 1;
 
+/// In-progress mouse grab of the pet (click vs drag decided by movement).
+struct DragState {
+    start_x: i32,
+    start_y: i32,
+    offset_x: i32,
+    offset_y: i32,
+    moved: bool,
+}
+
 /// Live scratchpad window + its controls.
 struct ScratchpadState {
     hwnd: HWND,
@@ -103,6 +113,7 @@ struct PetApp {
     win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
     draw_x: i32,
     draw_y: i32,
+    drag: Option<DragState>,
 }
 
 impl PetApp {
@@ -160,7 +171,8 @@ impl PetApp {
             });
         let fw = self.avatar.frame_width() as i32;
         let fh = self.avatar.frame_height() as i32;
-        Some((vis.0 - fw - 12, vis.1 - fh + 6))
+        let monitor_top = win32::monitor_rect_for_window(target).top;
+        Some(pet::perch_position(vis.0, vis.1, monitor_top, fw, fh))
     }
 
     fn visible(&self) -> bool {
@@ -216,16 +228,36 @@ impl PetApp {
                 }
             }
         }
-        let (dx, dy) = match self.perch_pos() {
-            Some(p) => p,
-            None => (self.pet.x(), self.pet_y()),
-        };
+        let (dx, dy) = self.current_draw_pos();
         self.draw_x = dx;
         self.draw_y = dy;
         if let Some(painter) = &self.painter
             && let Err(e) = painter.draw(self.hwnd, &self.current_frame, dx, dy)
         {
             storage::log_line(&self.data_dir, &format!("UpdateLayeredWindow failed: {e}"));
+        }
+    }
+
+    /// Where the pet window goes right now: free-drag position while
+    /// being dragged, else perch, else standing on its monitor floor.
+    fn current_draw_pos(&self) -> (i32, i32) {
+        let fw = self.avatar.frame_width() as i32;
+        let fh = self.avatar.frame_height() as i32;
+        if let Some(d) = &self.drag
+            && d.moved
+        {
+            let cur = win32::cursor_pos();
+            return pet::clamp_to_union(
+                &self.monitors,
+                cur.x - d.offset_x,
+                cur.y - d.offset_y,
+                fw,
+                fh,
+            );
+        }
+        match self.perch_pos() {
+            Some(p) => p,
+            None => (self.pet.x(), self.pet_y()),
         }
     }
 
@@ -291,6 +323,7 @@ impl PetApp {
             .map(|m| FloorRect {
                 left: m.monitor.left,
                 right: m.monitor.right,
+                top: m.work.top,
                 floor_bottom: m.work.bottom,
             })
             .collect();
@@ -298,6 +331,7 @@ impl PetApp {
             self.monitors.push(FloorRect {
                 left: self.taskbar.left,
                 right: self.taskbar.right,
+                top: self.taskbar.top,
                 floor_bottom: self.taskbar.top,
             });
         }
@@ -711,24 +745,28 @@ impl PetApp {
                 self.hwnd,
                 self.scratchpad.as_ref().map(|s| s.hwnd),
                 self.active_window,
+                &self.data_dir,
             ),
             _ if id == MENU_LAYOUT_BASE + 1 => layouts::apply(
                 layouts::LayoutKind::Center70,
                 self.hwnd,
                 self.scratchpad.as_ref().map(|s| s.hwnd),
                 self.active_window,
+                &self.data_dir,
             ),
             _ if id == MENU_LAYOUT_BASE + 2 => layouts::apply(
                 layouts::LayoutKind::MainSidebar7030,
                 self.hwnd,
                 self.scratchpad.as_ref().map(|s| s.hwnd),
                 self.active_window,
+                &self.data_dir,
             ),
             _ if id == MENU_LAYOUT_BASE + 3 => layouts::apply(
                 layouts::LayoutKind::MinimizeOthers,
                 self.hwnd,
                 self.scratchpad.as_ref().map(|s| s.hwnd),
                 self.active_window,
+                &self.data_dir,
             ),
             MENU_EXIT => {
                 self.save();
@@ -880,9 +918,62 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             WM_LBUTTONDOWN => {
-                app.pet.interact();
-                app.redraw();
-                app.toggle_scratchpad();
+                // Begin a potential drag; the up-button decides click vs drag.
+                let cur = win32::cursor_pos();
+                app.drag = Some(DragState {
+                    start_x: cur.x,
+                    start_y: cur.y,
+                    offset_x: cur.x - app.draw_x,
+                    offset_y: cur.y - app.draw_y,
+                    moved: false,
+                });
+                SetCapture(hwnd);
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let mut dragging = false;
+                if let Some(d) = &mut app.drag {
+                    let cur = win32::cursor_pos();
+                    if !d.moved && pet::drag_exceeds_threshold(d.start_x, d.start_y, cur.x, cur.y) {
+                        d.moved = true;
+                        app.pet.interact();
+                    }
+                    dragging = d.moved;
+                }
+                if dragging {
+                    app.redraw();
+                }
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if let Some(d) = app.drag.take() {
+                    let _ = ReleaseCapture();
+                    if d.moved {
+                        // Drop: leave any perch, resume on the floor below.
+                        let cur = win32::cursor_pos();
+                        let fw = app.avatar.frame_width() as i32;
+                        let fh = app.avatar.frame_height() as i32;
+                        let (dx, _) = pet::clamp_to_union(
+                            &app.monitors,
+                            cur.x - d.offset_x,
+                            cur.y - d.offset_y,
+                            fw,
+                            fh,
+                        );
+                        app.perch_hwnd = HWND::default();
+                        app.pet.set_x(dx);
+                        app.redraw();
+                    } else {
+                        // Plain click: interact + toggle scratchpad.
+                        app.pet.interact();
+                        app.redraw();
+                        app.toggle_scratchpad();
+                    }
+                }
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                app.drag = None;
                 windows::Win32::Foundation::LRESULT(0)
             }
             WM_HOTKEY => {
@@ -1037,6 +1128,7 @@ fn run() -> i32 {
             .map(|m| FloorRect {
                 left: m.monitor.left,
                 right: m.monitor.right,
+                top: m.work.top,
                 floor_bottom: m.work.bottom,
             })
             .collect();
@@ -1044,6 +1136,7 @@ fn run() -> i32 {
             monitors.push(FloorRect {
                 left: taskbar.left,
                 right: taskbar.right,
+                top: taskbar.top,
                 floor_bottom: taskbar.top,
             });
         }
@@ -1137,6 +1230,7 @@ fn run() -> i32 {
             win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK::default(),
             draw_x: start_x,
             draw_y: start_y,
+            drag: None,
         });
         let app_ptr = Box::into_raw(app);
         let hwnd = match CreateWindowExW(

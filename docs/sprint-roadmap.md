@@ -102,9 +102,28 @@ Acceptance:
 
 Out of scope: anything not above — new features go through a new sprint plan.
 
-## Beyond v0.3 (parking lot, needs its own sprint plan)
+## Sprint 4 — Backlog sprint: layout hardening, perch fixes, avatars, drag (v0.4.0) — done 2026-12-15
 
-More avatar packs · release automation (tag → exe + SHA256 in GitHub Release,
-currently manual) · OLE highlighted-text drags · manual-check backlog:
-Explorer file drag, elevated/maximised layout paths, auto-hide taskbar,
-DND sleep trigger, two-monitor DPI crossing.
+Goal: clear the manual-check backlog items that affect daily use.
+
+Scope:
+- Perch headroom clamp + caption-button reserve (pet never off-screen at
+  the top edge, never covers Min/Max/Close)
+- Maximized-window layouts: restore + settle before placing
+- Elevated windows: detect, skip cleanly, log (UIPI boundary — no move)
+- Two more generated avatar packs (Pixel Cat, Tiny Ghost) + live switching
+- Drag-the-pet with the mouse (click still opens scratchpad)
+
+Acceptance:
+- [x] Pet fully on-screen when perched on a maximized window; caption buttons uncovered (rect-verified + screenshot)
+- [x] Layouts land pixel-exact from maximized windows (restore-settle; diagnostic-verified)
+- [ ] Elevated window skipped + logged — implemented; manual admin-window check pending
+- [x] Three avatars switchable from the tray, selection persists
+- [x] Drag moves the pet (cursor-follow + drop verified); click behaviour unchanged
+
+## Beyond v0.4 (parking lot, needs its own sprint plan)
+
+More avatar packs on request · release automation (tag → exe + SHA256 in
+GitHub Release, currently manual) · OLE highlighted-text drags ·
+manual-check backlog: Explorer file drag, one elevated-window layout check,
+auto-hide taskbar, DND sleep trigger, two-monitor DPI crossing.

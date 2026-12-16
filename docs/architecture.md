@@ -94,6 +94,8 @@ startup into memory; a bad pack falls back to the embedded default robot.
 Sprint 1: pet window, sprite loader, taskbar walk, fullscreen hibernation, tray.
 Sprint 2: scratchpad, drag-and-drop capture, 4 window layouts.
 Sprint 3: load-reactive states, window perching, multi-monitor roaming.
+Sprint 4: perch clamping + caption-button reserve, maximized/elevated layout
+handling, extra avatar packs, drag-the-pet.
 Detail and acceptance criteria: [sprint-roadmap.md](sprint-roadmap.md).
 
 ## 7. Pitfalls carried from the blueprint (do not rediscover these)

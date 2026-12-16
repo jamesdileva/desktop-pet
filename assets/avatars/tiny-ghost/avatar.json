@@ -1,0 +1,29 @@
+{
+  "name": "Tiny Ghost",
+  "frameWidth": 48,
+  "frameHeight": 48,
+  "fps": 10,
+  "spriteSheet": "ghost_sheet.png",
+  "states": {
+    "idle": {
+      "row": 0,
+      "frames": 4
+    },
+    "walk": {
+      "row": 1,
+      "frames": 6
+    },
+    "sleep": {
+      "row": 2,
+      "frames": 3
+    },
+    "highLoad": {
+      "row": 3,
+      "frames": 4
+    },
+    "interact": {
+      "row": 4,
+      "frames": 5
+    }
+  }
+}

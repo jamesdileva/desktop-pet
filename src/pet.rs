@@ -46,7 +46,60 @@ impl PetState {
 pub struct FloorRect {
     pub left: i32,
     pub right: i32,
+    pub top: i32,
     pub floor_bottom: i32,
+}
+
+/// Clamp a free-drag position inside the union of all monitor rects,
+/// so the pet can never be dropped off-screen.
+pub fn clamp_to_union(
+    rects: &[FloorRect],
+    x: i32,
+    y: i32,
+    frame_w: i32,
+    frame_h: i32,
+) -> (i32, i32) {
+    if rects.is_empty() {
+        return (x, y);
+    }
+    let left = rects.iter().map(|r| r.left).min().unwrap_or(0);
+    let right = rects.iter().map(|r| r.right).max().unwrap_or(0);
+    let top = rects.iter().map(|r| r.top).min().unwrap_or(0);
+    let bottom = rects.iter().map(|r| r.floor_bottom).max().unwrap_or(0);
+    (
+        x.clamp(left, (right - frame_w).max(left)),
+        y.clamp(top, (bottom - frame_h).max(top)),
+    )
+}
+
+/// True once a mouse press has moved far enough to count as a drag
+/// (rather than a click).
+pub fn drag_exceeds_threshold(x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    (x1 - x0).abs() > 4 || (y1 - y0).abs() > 4
+}
+
+/// Width reserved at a window's top-right for its caption buttons
+/// (Minimize / Maximize / Close, ~46px each on Windows 10/11 plus
+/// padding). The pet perches left of this block so it never covers
+/// the buttons.
+pub const CAPTION_BUTTONS_RESERVE: i32 = 150;
+
+/// Perch position (window left/top) on a target window's title bar:
+/// near its top-right visible corner but left of the caption buttons,
+/// feet overlapping the top edge — but clamped to the monitor top so a
+/// window pushed against the top (maximized/top-of-screen) can never
+/// draw the pet off-screen; in that case the pet stands over the
+/// title bar (still left of the buttons) instead.
+pub fn perch_position(
+    vis_right: i32,
+    vis_top: i32,
+    monitor_top: i32,
+    frame_w: i32,
+    frame_h: i32,
+) -> (i32, i32) {
+    let x = vis_right - CAPTION_BUTTONS_RESERVE - frame_w;
+    let y = (vis_top - frame_h + 6).max(monitor_top);
+    (x, y)
 }
 
 /// Floor Y (pet bottom) for a pet whose centre X is `center_x`:
@@ -315,16 +368,38 @@ mod tests {
     }
 
     #[test]
+    fn perch_clamps_to_monitor_top() {
+        // Normal headroom: feet overlap the window's top edge by 6px, and
+        // the pet's right edge clears the caption-button block
+        // (616 - 150 reserve - 48 frame = 418).
+        assert_eq!(perch_position(616, 200, 0, 48, 48), (418, 158));
+        // Maximized window at screen top: clamped fully on-screen.
+        assert_eq!(perch_position(1920, 0, 0, 48, 48), (1722, 0));
+        // Just 10px of headroom: still clamped to the monitor top.
+        assert_eq!(perch_position(1920, 10, 0, 48, 48), (1722, 0));
+        // Secondary monitor above the primary (negative coordinates):
+        // clamp is to that monitor's top, not to 0.
+        assert_eq!(perch_position(800, -1050, -1080, 48, 48), (602, -1080));
+        // Invariant: pet right edge never enters the caption reserve.
+        for vis_right in [300, 616, 1920, 3840] {
+            let (x, _) = perch_position(vis_right, 0, 0, 48, 48);
+            assert_eq!(x + 48, vis_right - CAPTION_BUTTONS_RESERVE);
+        }
+    }
+
+    #[test]
     fn floor_follows_monitor_boundaries() {
         let rects = [
             FloorRect {
                 left: 0,
                 right: 1920,
+                top: 0,
                 floor_bottom: 1040,
             },
             FloorRect {
                 left: 1920,
                 right: 3840,
+                top: 1080,
                 floor_bottom: 2120,
             },
         ];
@@ -333,6 +408,31 @@ mod tests {
         assert_eq!(floor_bottom_for_x(&rects, 1920, 0), 2120);
         assert_eq!(floor_bottom_for_x(&rects, 3000, 0), 2120);
         assert_eq!(floor_bottom_for_x(&rects, 99999, 555), 555);
+    }
+
+    #[test]
+    fn drag_clamp_and_threshold() {
+        assert!(!drag_exceeds_threshold(100, 100, 104, 100));
+        assert!(drag_exceeds_threshold(100, 100, 105, 100));
+        assert!(drag_exceeds_threshold(100, 100, 100, 95));
+        let rects = [
+            FloorRect {
+                left: 0,
+                right: 1920,
+                top: 0,
+                floor_bottom: 1040,
+            },
+            FloorRect {
+                left: 1920,
+                right: 3840,
+                top: 1080,
+                floor_bottom: 2120,
+            },
+        ];
+        // Inside: unchanged. Off-screen right/bottom: clamped to union.
+        assert_eq!(clamp_to_union(&rects, 500, 500, 48, 48), (500, 500));
+        assert_eq!(clamp_to_union(&rects, 99999, 99999, 48, 48), (3792, 2072));
+        assert_eq!(clamp_to_union(&rects, -50, -50, 48, 48), (0, 0));
     }
 
     #[test]

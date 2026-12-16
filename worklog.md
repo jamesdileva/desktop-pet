@@ -6,6 +6,57 @@ verification → next. Numbers come from the measurement protocol in
 
 ---
 
+## Sprint 4 — 2026-12-15 — Backlog: layout hardening, perch fixes, avatars, drag (v0.4.0)
+
+**Goal:** clear the layout backlog the owner hit in real use — maximized
+windows, elevated windows, the pet clipping off the top of the screen when
+perched on top-touching windows — plus more avatars and drag-the-pet.
+
+**Done:**
+- Perch headroom clamp (pure `perch_position` helper): perched Y is clamped
+  to the monitor top, so maximized/top-of-screen windows can no longer draw
+  the pet off-screen (the clipped-pet bug the owner spotted).
+- Caption-button reserve (owner request): perch X now reserves ~150px at
+  the window's top-right, so the pet never covers Minimize/Maximize/Close.
+  Screenshot-verified on a maximized window: pet fully on-screen at (1722,0),
+  right edge 1770, clear of the buttons.
+- Maximized layouts: `place()` now restores a maximized window and polls
+  until it reports unzoomed (bounded 500 ms) before measuring/moving.
+  Temporary diagnostics (removed after) proved both maximized test windows
+  restored and landed pixel-exact (960|960 halves); Center70 placed the
+  captured active window to the exact centred target.
+- Elevated windows: detected via token elevation (`TokenElevation`),
+  skipped cleanly with a `pet.log` entry (also for Minimize Others). A
+  non-elevated pet cannot move them (UIPI) — owner chose detect+skip+log
+  over self-elevation. Still needs one manual check against a real admin
+  window.
+- Avatars: generated **Pixel Cat** and **Tiny Ghost** packs (same 5-state
+  288×240 format, generator extended; robot sheet byte-identical). Tray
+  switching verified live across all three (settings persisted
+  `pixel-cat` → `tiny-ghost` → embedded `null`; screenshots distinct).
+- Drag-the-pet: grab with the mouse (capture + 4px threshold), pet follows
+  clamped to the monitor union, drop resumes on the floor at the drop X
+  (leaves any perch); a plain click still opens the scratchpad. Verified
+  with posted mouse messages only (no extra test windows): followed cursor
+  exactly (+200px), dropped at floor, click opened scratchpad.
+
+**Verification:** fmt/clippy `-D warnings` clean · `cargo test` **31 passed**
+(perch clamp + caption invariant, drag clamp/threshold, plus all prior) ·
+release exe **365,568 bytes**. Idle spot-check (30 s, scratchpad closed):
+working set 14.5→16.8 MB (warm-up plateau range seen since Sprint 3, budget
+<20 MB), CPU 0.83% of one core that run (machine-load variance; Sprint 3
+60 s runs measured 0.13–0.29%). Esc-close of the scratchpad was flaky under
+the QA harness's focus restrictions this run (verified working in Sprint 2).
+
+**Note:** the owner initially mistook other programs' Notepad windows for
+QA artefacts — those were their own; the pet perching on them made it look
+associated. Tray → uncheck "Perch on active window" to stop that.
+
+**Next:** parking lot only (Explorer drag manual check, DND live trigger,
+two-monitor crossing, OLE text drags, more avatars on request).
+
+---
+
 ## Sprint 3 — 2026-12-15 — Smart reactions, perching, multi-monitor + polish/audit (v0.3.0)
 
 **Goal:** load-reactive states, title-bar perching, multi-monitor roaming —

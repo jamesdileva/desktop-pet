@@ -6,6 +6,30 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+Backlog sprint: layout hardening, perch fixes, more avatars, drag-the-pet.
+
+### Added
+- Two more avatar packs: **Pixel Cat** and **Tiny Ghost** (same generator,
+  5-state sheets) alongside the built-in Retro Robot — pick from the tray
+  Avatar menu; selection persists in settings.
+- Drag the pet with the mouse: grab and move it anywhere (clamped to the
+  monitors), drop it and it resumes on the taskbar floor. A plain click
+  still opens the scratchpad.
+
+### Fixed
+- Perching at the top of the screen: the pet is clamped fully on-screen
+  instead of being drawn off the top edge when its window is maximized or
+  pushed against the screen top.
+- Perching now reserves the caption-button area: the pet stands left of
+  Minimize/Maximize/Close and never covers them.
+- Layouts on maximized windows: windows are restored and allowed to settle
+  before being measured/placed, so maximized targets land pixel-exact
+  instead of being left full-screen.
+- Layouts now detect elevated (admin) windows, skip them cleanly, and log
+  the skip to `pet.log` (UIPI makes moving them impossible unelevated).
+
 ## [0.3.0] - 2026-12-15
 
 Final planned release: Sprint 3 features plus a polish/audit pass.

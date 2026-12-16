@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{
-    FILETIME, HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WIN32_ERROR, WPARAM,
+    CloseHandle, FILETIME, HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::CreateBitmap;
@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromWindow,
 };
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TokenElevation};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -23,6 +24,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::System::Threading::OpenProcessToken;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{
     HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent, WINEVENTPROC,
 };
@@ -37,10 +40,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreateWindowExW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GWLP_HWNDPARENT,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, ICONINFO, IsDialogMessageW, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SendMessageW,
-    SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX,
-    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, ICONINFO, IsDialogMessageW,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE,
+    SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA, WINDOW_EX_STYLE,
+    WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -484,6 +487,67 @@ pub fn minimize_window(hwnd: HWND) {
 
 pub fn restore_window(hwnd: HWND) {
     let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    // A maximized window un-zooms asynchronously; measuring its frame
+    // before the restore settles skews layout compensation. Poll briefly
+    // (bounded, layout clicks only) until it reports unzoomed.
+    for _ in 0..50 {
+        if !is_zoomed(hwnd) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Full monitor rect (not work area) for the monitor showing `hwnd`.
+pub fn monitor_rect_for_window(hwnd: HWND) -> RECT {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return info.rcMonitor;
+        }
+    }
+    RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    }
+}
+
+/// True when the window's owning process is elevated (admin). Such
+/// windows cannot be moved by this (non-elevated) pet — layouts skip
+/// them. Any failure to determine this returns false (attempt, which
+/// will fail harmlessly via UIPI, rather than skip a movable window).
+pub fn is_elevated_window(hwnd: HWND) -> bool {
+    unsafe {
+        let mut pid: u32 = 0;
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
+            return false;
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        let opened =
+            OpenProcessToken(process, windows::Win32::Security::TOKEN_QUERY, &mut token).is_ok();
+        let _ = CloseHandle(process);
+        if !opened {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let queried = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut std::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            std::ptr::null_mut(),
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        queried && elevation.TokenIsElevated != 0
+    }
 }
 
 const SHELL_CLASSES: &[&str] = &[
