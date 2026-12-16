@@ -56,6 +56,7 @@ const MENU_EXIT: usize = 1003;
 const MENU_SCRATCHPAD: usize = 1004;
 const MENU_AUTOSTART: usize = 1005;
 const MENU_PERCH: usize = 1006;
+const MENU_FREEROAM: usize = 1007;
 const MENU_PACK_BASE: usize = 2000;
 const MENU_LAYOUT_BASE: usize = 3000; // +0 split, +1 center, +2 sidebar, +3 minimize others
 
@@ -874,7 +875,9 @@ impl PetApp {
     }
 
     fn on_foreground_changed(&mut self, hwnd: HWND) {
-        if !self.settings.perch_enabled {
+        // Follow mode only: in Free Roam the pet stays on the window it
+        // was dropped on and ignores foreground changes.
+        if !self.settings.perch_enabled || self.settings.free_roam {
             return;
         }
         let scratch = self.scratchpad.as_ref().map(|s| s.hwnd);
@@ -886,9 +889,28 @@ impl PetApp {
         }
     }
 
+    fn toggle_free_roam(&mut self) {
+        self.settings.free_roam = !self.settings.free_roam;
+        if self.settings.free_roam {
+            // Free Roam is a perch sub-mode: turning it on enables perching
+            // (the pet stays where it is — on its current window or floor).
+            self.settings.perch_enabled = true;
+        }
+        self.save();
+        if !self.settings.free_roam {
+            // Back to Follow: perch on the current foreground window now.
+            let fg = win32::foreground_window();
+            if !fg.0.is_null() {
+                self.on_foreground_changed(fg);
+            }
+        }
+        self.redraw();
+    }
+
     fn toggle_perch(&mut self) {
         self.settings.perch_enabled = !self.settings.perch_enabled;
         if !self.settings.perch_enabled {
+            self.settings.free_roam = false;
             self.leave_perch();
         } else if let Some(fg) = {
             let fg = win32::foreground_window();
@@ -1272,6 +1294,11 @@ impl PetApp {
                 }
             );
             let _ = AppendMenuW(menu, MF_STRING, MENU_PERCH, wide.get(&perch_label));
+            let freeroam_label = format!(
+                "{} Free Roam (stay where dropped)",
+                if self.settings.free_roam { "• " } else { "" }
+            );
+            let _ = AppendMenuW(menu, MF_STRING, MENU_FREEROAM, wide.get(&freeroam_label));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, wide.get(""));
             let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
 
@@ -1290,6 +1317,7 @@ impl PetApp {
             MENU_SCRATCHPAD => self.toggle_scratchpad(),
             MENU_AUTOSTART => self.toggle_autostart(),
             MENU_PERCH => self.toggle_perch(),
+            MENU_FREEROAM => self.toggle_free_roam(),
             MENU_LAYOUT_BASE => layouts::apply(
                 layouts::LayoutKind::Split50,
                 self.hwnd,

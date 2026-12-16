@@ -6,6 +6,24 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-15
+
+### Added
+- **Free Roam mode** (tray toggle, off by default): pick the pet up and drop
+  it on a window and it *stays* there walking that title bar, instead of
+  hopping back to whichever window is active. Dropped on empty
+  space/taskbar it stays on the floor. Turning Free Roam off resumes
+  following the active window.
+
+### Fixed
+- Cat and dog no longer walk backwards (sprites generated facing their
+  travel direction); snuggle encounters now face each other nose-to-nose
+  instead of butt-to-butt; the dog now actively chases the cat between
+  encounters (cat flees/turns at edges, dog pursues) instead of wandering
+  independently; companion cat is drawn smaller than the dog (34px vs 48px).
+- Tray "Start with Windows" now shows its state explicitly: `(On)` / `(Off)`
+  (toggle itself unchanged since v0.2.0).
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

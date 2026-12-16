@@ -20,6 +20,11 @@ pub struct Settings {
     /// Perch on the active window's title bar (Sprint 3). Default true.
     #[serde(default = "default_true")]
     pub perch_enabled: bool,
+    /// Free Roam (Sprint 5.1): when on, the pet stays on the window it was
+    /// dropped on instead of following the foreground window. Default false
+    /// (Follow mode). Invariant: free_roam implies perch_enabled.
+    #[serde(default)]
+    pub free_roam: bool,
 }
 
 fn default_true() -> bool {
@@ -52,10 +57,15 @@ fn default_settings() -> Settings {
 }
 
 pub fn load_settings(dir: &Path) -> Settings {
-    std::fs::read_to_string(dir.join("settings.json"))
+    let mut settings = std::fs::read_to_string(dir.join("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(default_settings)
+        .unwrap_or_else(default_settings);
+    // Invariant: Free Roam is a perch sub-mode (hand-edited files may not hold it).
+    if settings.free_roam {
+        settings.perch_enabled = true;
+    }
+    settings
 }
 
 /// Write via temp file + rename so a crash mid-write never truncates settings.
@@ -129,13 +139,16 @@ mod tests {
             avatar: Some("my-cat".into()),
             x: Some(640),
             start_with_windows: true,
-            perch_enabled: false,
+            perch_enabled: true,
+            free_roam: true,
         };
         save_settings(&dir, &settings).unwrap();
         let loaded = load_settings(&dir);
         assert_eq!(loaded.avatar.as_deref(), Some("my-cat"));
         assert_eq!(loaded.x, Some(640));
         assert!(loaded.start_with_windows);
+        assert!(loaded.perch_enabled);
+        assert!(loaded.free_roam);
 
         // Overwrite via temp+rename must work when the file already exists.
         save_settings(
@@ -145,6 +158,7 @@ mod tests {
                 x: None,
                 start_with_windows: false,
                 perch_enabled: true,
+                free_roam: false,
             },
         )
         .unwrap();

@@ -69,6 +69,23 @@ chase screenshots; idle spot-check within budget (see Sprint 4 note on
 variance). Dance is unit-verified (state cycle) — hop rendering shares the
 walk draw path.
 
+- Follow-ups before the v0.5.1 tag (owner-reported): cat/dog sprites were
+  walking tail-first (drawn facing left vs the engine's right-facing
+  convention — generator now mirrors them, spec documents the convention,
+  screenshot-verified); snuggle pairs could sit butt-to-butt (approach
+  facings carried into the snuggle — entry now explicitly faces them
+  toward each other); the dog didn't visibly chase (independent wander —
+  replaced with pursuit steering: cat flees at 58px/s turning at span
+  edges, dog pursues at 50px/s targeting just behind the cat); companion
+  cat now renders at 34px vs the dog's 48px; tray startup item now reads
+  "Start with Windows (On/Off)" (toggle verified live on/off via registry).
+- Free Roam mode (owner request): drop a grabbed pet on a window and it
+  *stays* walking that title bar instead of returning to the active window
+  on the next foreground change. Implementation: `free_roam` setting gates
+  the foreground hook; toggling it on enables perching, toggling off
+  resumes Follow immediately; disabling perch clears it. Drops on empty
+  space still gravity-fall to the floor and stay there in Free Roam.
+
 **Next:** parking lot only; manual-check backlog unchanged (Explorer drag,
 DND live trigger, elevated window, two-monitor crossing).
 
