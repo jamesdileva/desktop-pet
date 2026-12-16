@@ -6,6 +6,28 @@ verification → next. Numbers come from the measurement protocol in
 
 ---
 
+## Sprint 4.1 hotfix — 2026-12-15 — Embed all avatar packs (v0.4.1)
+
+**Bug (owner-reported):** tray Avatar menu showed only Retro Robot on a
+downloaded exe. Root cause: v0.4.0 shipped cat/ghost only as loose repo
+folders; the release exe embedded just the robot, and QA had masked it by
+staging folders beside the test exe.
+
+**Fix:** all three packs (robot/cat/ghost) are now embedded in the binary
+(`EMBEDDED_SPECS` in `avatar.rs`); the tray Avatar submenu lists the three
+built-ins, then user folder packs (a same-name folder still overrides the
+built-in art). Legacy `""` robot id retained for settings compatibility;
+robot persists as `None` as before.
+
+**Verification:** 32 unit tests (all embedded packs load/validate) ·
+clean-room QA: exe alone in an empty directory, no `Avatars` folders
+anywhere — tray submenu screenshot shows all three built-ins, switching
+persists `pixel-cat` → `tiny-ghost` → robot in settings, pet renders as
+cat/ghost/robot. Clean-room lesson recorded: always QA the shipped
+artefact shape (single exe), not the repo layout.
+
+---
+
 ## Sprint 4 — 2026-12-15 — Backlog: layout hardening, perch fixes, avatars, drag (v0.4.0)
 
 **Goal:** clear the layout backlog the owner hit in real use — maximized

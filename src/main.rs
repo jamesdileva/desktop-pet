@@ -383,8 +383,21 @@ impl PetApp {
         }
     }
 
+    /// Folder packs shown in the tray: those not shadowed by a built-in
+    /// pack of the same id (a user's `Avatars\pixel-cat` folder overrides
+    /// the built-in cat's art but keeps its menu slot).
+    fn visible_file_packs(&self) -> Vec<&PackInfo> {
+        self.packs
+            .iter()
+            .filter(|p| !avatar::is_embedded_id(&p.id))
+            .collect()
+    }
+
     fn save(&mut self) {
-        self.settings.avatar = if self.current_pack_id == EMBEDDED_PACK_ID {
+        // The robot is the default: store None for it (either alias).
+        self.settings.avatar = if self.current_pack_id == EMBEDDED_PACK_ID
+            || self.current_pack_id == "default-robot"
+        {
             None
         } else {
             Some(self.current_pack_id.clone())
@@ -399,13 +412,16 @@ impl PetApp {
         if pack_id == self.current_pack_id {
             return;
         }
-        let loaded: Result<avatar::Avatar, String> = if pack_id == EMBEDDED_PACK_ID {
-            avatar::load_embedded()
-        } else if let Some(info) = self.packs.iter().find(|p| p.id == pack_id) {
-            avatar::load_pack(&info.dir)
-        } else {
-            Err(format!("unknown avatar pack {pack_id:?}"))
-        };
+        // Folder packs win over built-ins with the same id (user override);
+        // otherwise fall through to the embedded catalog.
+        let loaded: Result<avatar::Avatar, String> =
+            if let Some(info) = self.packs.iter().find(|p| p.id == pack_id) {
+                avatar::load_pack(&info.dir)
+            } else if avatar::is_embedded_id(pack_id) {
+                avatar::load_embedded_by_id(pack_id)
+            } else {
+                Err(format!("unknown avatar pack {pack_id:?}"))
+            };
         match loaded {
             Ok(avatar) => {
                 self.apply_avatar(avatar, pack_id.to_string());
@@ -655,26 +671,18 @@ impl PetApp {
             let _ = AppendMenuW(menu, MF_STRING, MENU_SCRATCHPAD, wide.get(scratch_label));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, wide.get(""));
 
-            // Avatar submenu.
+            // Avatar submenu: built-ins first (embedded in the exe), then
+            // user folder packs (same-id folders shadow the built-in art).
             if let Ok(sub) = CreatePopupMenu() {
                 let mut idx = 0usize;
-                let embedded_label = format!(
-                    "{} {}",
-                    if self.current_pack_id == EMBEDDED_PACK_ID {
-                        "• "
-                    } else {
-                        ""
-                    },
-                    self.avatar.manifest.name
-                );
-                let _ = AppendMenuW(
-                    sub,
-                    MF_STRING,
-                    MENU_PACK_BASE + idx,
-                    wide.get(&format!("{embedded_label} (built-in)")),
-                );
-                idx += 1;
-                for pack in &self.packs {
+                for (id, name) in avatar::embedded_display_names() {
+                    let selected = self.current_pack_id == id
+                        || (id == "default-robot" && self.current_pack_id == EMBEDDED_PACK_ID);
+                    let label = format!("{} {name} (built-in)", if selected { "• " } else { "" });
+                    let _ = AppendMenuW(sub, MF_STRING, MENU_PACK_BASE + idx, wide.get(&label));
+                    idx += 1;
+                }
+                for pack in self.visible_file_packs() {
                     let label = format!(
                         "{} {}",
                         if pack.id == self.current_pack_id {
@@ -774,10 +782,14 @@ impl PetApp {
                     let _ = DestroyWindow(self.hwnd);
                 }
             }
-            MENU_PACK_BASE => self.switch_pack(EMBEDDED_PACK_ID),
-            n if n > MENU_PACK_BASE => {
-                let idx = n - MENU_PACK_BASE - 1;
-                if let Some(pack) = self.packs.get(idx) {
+            n if (MENU_PACK_BASE..MENU_PACK_BASE + avatar::EMBEDDED_IDS.len()).contains(&n) => {
+                let id = avatar::EMBEDDED_IDS[n - MENU_PACK_BASE];
+                self.switch_pack(id);
+            }
+            n if n >= MENU_PACK_BASE + avatar::EMBEDDED_IDS.len() => {
+                let visible = self.visible_file_packs();
+                let idx = n - MENU_PACK_BASE - avatar::EMBEDDED_IDS.len();
+                if let Some(pack) = visible.get(idx) {
                     let id = pack.id.clone();
                     self.switch_pack(&id);
                 }
@@ -1055,23 +1067,28 @@ fn load_initial_avatar(
     data_dir: &Path,
 ) -> (avatar::Avatar, String) {
     let wanted = settings_avatar.unwrap_or(EMBEDDED_PACK_ID);
-    if wanted != EMBEDDED_PACK_ID {
-        if let Some(info) = packs.iter().find(|p| p.id == wanted) {
-            match avatar::load_pack(&info.dir) {
-                Ok(avatar) => return (avatar, wanted.to_string()),
-                Err(reason) => storage::log_line(
-                    data_dir,
-                    &format!(
-                        "saved avatar pack {wanted:?} failed ({reason}); using embedded robot"
-                    ),
-                ),
-            }
-        } else {
-            storage::log_line(
+    // Folder pack wins over a built-in with the same id (user override).
+    if let Some(info) = packs.iter().find(|p| p.id == wanted) {
+        match avatar::load_pack(&info.dir) {
+            Ok(avatar) => return (avatar, wanted.to_string()),
+            Err(reason) => storage::log_line(
                 data_dir,
-                &format!("saved avatar pack {wanted:?} not found; using embedded robot"),
-            );
+                &format!("saved avatar pack {wanted:?} failed ({reason}); using embedded robot"),
+            ),
         }
+    } else if avatar::is_embedded_id(wanted) {
+        match avatar::load_embedded_by_id(wanted) {
+            Ok(avatar) => return (avatar, wanted.to_string()),
+            Err(reason) => storage::log_line(
+                data_dir,
+                &format!("embedded avatar {wanted:?} failed ({reason}); using embedded robot"),
+            ),
+        }
+    } else {
+        storage::log_line(
+            data_dir,
+            &format!("saved avatar pack {wanted:?} not found; using embedded robot"),
+        );
     }
     match avatar::load_embedded() {
         Ok(avatar) => (avatar, EMBEDDED_PACK_ID.to_string()),

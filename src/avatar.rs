@@ -7,11 +7,46 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-/// Pack id used in settings/tray for the embedded default robot.
+/// Legacy pack id for the embedded default robot (settings written by
+/// v0.1-v0.4.0 used `None`/"" for it). Still accepted everywhere the
+/// robot's real id (`default-robot`) is.
 pub const EMBEDDED_PACK_ID: &str = "";
+
+/// Ids of the avatar packs embedded in the binary, in tray-menu order.
+/// v0.4.1: cat/ghost were previously shipped only as loose repo folders,
+/// so a downloaded exe alone showed just the robot.
+pub const EMBEDDED_IDS: &[&str] = &["default-robot", "pixel-cat", "tiny-ghost"];
 
 const EMBEDDED_MANIFEST: &str = include_str!("../assets/avatars/default-robot/avatar.json");
 const EMBEDDED_PNG: &[u8] = include_bytes!("../assets/avatars/default-robot/robot_sheet.png");
+const CAT_MANIFEST: &str = include_str!("../assets/avatars/pixel-cat/avatar.json");
+const CAT_PNG: &[u8] = include_bytes!("../assets/avatars/pixel-cat/cat_sheet.png");
+const GHOST_MANIFEST: &str = include_str!("../assets/avatars/tiny-ghost/avatar.json");
+const GHOST_PNG: &[u8] = include_bytes!("../assets/avatars/tiny-ghost/ghost_sheet.png");
+
+const EMBEDDED_SPECS: &[(&str, &str, &[u8])] = &[
+    ("default-robot", EMBEDDED_MANIFEST, EMBEDDED_PNG),
+    ("pixel-cat", CAT_MANIFEST, CAT_PNG),
+    ("tiny-ghost", GHOST_MANIFEST, GHOST_PNG),
+];
+
+/// True for built-in pack ids (including the legacy "" robot alias).
+pub fn is_embedded_id(id: &str) -> bool {
+    id.is_empty() || EMBEDDED_IDS.contains(&id)
+}
+
+/// (id, display name) for every embedded pack, parsed from its manifest.
+pub fn embedded_display_names() -> Vec<(&'static str, String)> {
+    EMBEDDED_SPECS
+        .iter()
+        .map(|(id, manifest, _)| {
+            let name = serde_json::from_str::<Manifest>(manifest)
+                .map(|m| m.name)
+                .unwrap_or_else(|_| (*id).to_string());
+            (*id, name)
+        })
+        .collect()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,9 +195,24 @@ pub fn load_pack(dir: &Path) -> Result<Avatar, String> {
 
 /// The embedded default robot (always available, always valid).
 pub fn load_embedded() -> Result<Avatar, String> {
+    load_from_parts(EMBEDDED_MANIFEST, EMBEDDED_PNG)
+}
+
+/// Load any embedded pack by id ("" is the legacy robot alias).
+pub fn load_embedded_by_id(id: &str) -> Result<Avatar, String> {
+    let key = if id.is_empty() { "default-robot" } else { id };
+    for (eid, manifest, png) in EMBEDDED_SPECS {
+        if *eid == key {
+            return load_from_parts(manifest, png);
+        }
+    }
+    Err(format!("unknown embedded pack {id:?}"))
+}
+
+fn load_from_parts(manifest_str: &str, png: &[u8]) -> Result<Avatar, String> {
     let manifest: Manifest =
-        serde_json::from_str(EMBEDDED_MANIFEST).map_err(|e| format!("embedded manifest: {e}"))?;
-    let (rgba, width, height) = decode_png(EMBEDDED_PNG)?;
+        serde_json::from_str(manifest_str).map_err(|e| format!("embedded manifest: {e}"))?;
+    let (rgba, width, height) = decode_png(png)?;
     validate_manifest(&manifest, width, height)?;
     Ok(Avatar {
         manifest,
@@ -305,6 +355,30 @@ mod tests {
         let mut m = manifest();
         m.sprite_sheet = "sheet.jpg".into();
         assert!(validate_manifest(&m, 288, 96).is_err());
+    }
+
+    #[test]
+    fn all_embedded_packs_load_and_validate() {
+        assert_eq!(EMBEDDED_IDS.len(), 3);
+        for id in EMBEDDED_IDS {
+            let avatar = load_embedded_by_id(id).expect("embedded pack must load");
+            assert_eq!(avatar.frame_count("walk"), 6, "{id}");
+            assert_eq!(avatar.frame_count("sleep"), 3, "{id}");
+        }
+        // Legacy alias + display names.
+        assert_eq!(
+            load_embedded_by_id("").unwrap().manifest.name,
+            "Retro Robot"
+        );
+        assert!(is_embedded_id(""));
+        assert!(is_embedded_id("pixel-cat"));
+        assert!(!is_embedded_id("my-custom-cat"));
+        let names: Vec<String> = embedded_display_names()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(names, ["Retro Robot", "Pixel Cat", "Tiny Ghost"]);
+        assert!(load_embedded_by_id("nope").is_err());
     }
 
     #[test]

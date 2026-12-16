@@ -6,6 +6,14 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+### Fixed
+- Pixel Cat and Tiny Ghost now ship **inside the exe** (embedded like the
+  Retro Robot). In v0.4.0 they only existed as loose repo folders, so a
+  downloaded `.exe` on its own showed only the robot in the Avatar menu.
+  A user folder pack with the same name still overrides the built-in art.
+
 ## [0.4.0] - 2026-12-15
 
 Backlog sprint: layout hardening, perch fixes, more avatars, drag-the-pet.
