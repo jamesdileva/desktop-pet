@@ -6,6 +6,82 @@ verification → next. Numbers come from the measurement protocol in
 
 ---
 
+## Sprint 3 — 2026-12-15 — Smart reactions, perching, multi-monitor + polish/audit (v0.3.0)
+
+**Goal:** load-reactive states, title-bar perching, multi-monitor roaming —
+then a polish + audit pass to close the planned roadmap.
+
+**Done:**
+- Telemetry (`behavior.rs` + win32 wrappers): `GetSystemTimes` CPU% and
+  `GlobalMemoryStatusEx` memory load sampled every 3 s. Per-metric
+  hysteresis latches (CPU enter ≥75 / exit <60; RAM enter ≥90 / exit <85)
+  drive Sleep/HighLoad/Normal modes in the pet state machine. Mode
+  transitions logged to `pet.log`.
+- Busy semantics refined: D3D fullscreen → hide + stop timer (Sprint 1);
+  shell BUSY (DND/presentation) → **Sleep** state instead of hiding.
+- Perching: `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` → pet hops to the
+  active window's top-right title-bar edge, follows drags at 10 FPS,
+  drops back to the taskbar when the window closes/minimises or perching
+  is toggled off (tray toggle, default on, persisted in settings).
+- Multi-monitor: monitors enumerated via `EnumDisplayMonitors`; the pet's
+  floor is the work-area bottom of the monitor under its centre, so it
+  crosses displays of different heights without dead space. (Behaviour
+  change: the pet now stands on top of the taskbar rather than inside it.)
+- Polish: exe icon generated from the robot sheet (`desktop-pet.ico`,
+  wired into the .rc and both window classes); version bumped to 0.3.0.
+
+**Audit findings (owner-requested polish/audit):**
+- Pedantic clippy skim: remaining warnings are Win32 FFI cast/style noise
+  only; no correctness categories. Default gate (`-D warnings`) clean.
+- Panic surface reviewed: the sole non-test `expect` is the validated
+  avatar invariant; all other indexing is bounds-checked or
+  validation-gated. Hardening added: PNG decoder now verifies the decoded
+  buffer is exactly width×height×4 before slicing (previously implicit).
+- `cargo audit` is not installed in this environment (not run); direct
+  dependencies remain the 4 mainstream crates (`windows`, `png`, `serde`,
+  `serde_json`) with `Cargo.lock` committed.
+
+**Deviations from blueprint/roadmap (documented):**
+- RAM enter threshold 85% → **90%**: this dev machine idles at 86%
+  `dwMemoryLoad`, which would pin the pet in HighLoad permanently.
+  CPU thresholds unchanged (75/60). See `behavior.rs` constants.
+- BUSY → Sleep instead of hide (blueprint Feature 3 vs §2 tension; sleep
+  is the observable, less surprising behaviour).
+- Taskbar stance changed to standing on its top edge (blueprint §4).
+
+**Verification:**
+- `cargo fmt --check` · clippy `-D warnings` · `cargo test` **29 passed**
+  (CPU% math, split-latch hysteresis, mode priority, sleep/highload pet
+  transitions, per-monitor floor) · release exe **361,472 bytes (0.34 MB)**.
+- Perch: engaged at startup and on foreground switch; followed a moved
+  window with **exact Δ(+200,+80)**; toggle-off returned the pet to the
+  floor exactly (bottom = work-area bottom 1032); screenshots confirm the
+  pet standing on title-bar edges.
+- Load: spinning all 12 cores flipped the pet to HighLoad (logged +
+  screenshot: strained eyes, sweat drop) and it recovered to Normal after
+  the load stopped. (Roadmap said "a CPU core" — one core of 12 is ~8%
+  system-wide and correctly does not trigger; all-core load is the test.)
+- Idle 60 s: working set **11.8 MB flat** this run (12–17 MB range across
+  runs depending on warm-up state; plateau within each run), CPU
+  **0.13–0.29% of one core ≈ 0.02% system** — inside the <20 MB / ~0% budgets.
+
+**Known gaps (for any future sprint):**
+- DND→Sleep: mode-selection logic is unit-tested, but no reliable way to
+  trigger `QUNS_BUSY` from QA automation — manual check: enable Focus/DND
+  in Quick Settings and watch the pet go to sleep.
+- Multi-monitor *crossing* not live-tested (single-monitor machine here);
+  floor math is unit-tested and the single-monitor stance is screenshot-verified.
+- Re-perch immediately after toggling perching back on was flaky under the
+  test harness's foreground restrictions; the hook path itself is proven
+  (startup perch, foreground-switch perch, follow).
+- Still pending from earlier sprints: real Explorer file drag, elevated/
+  maximised window layout paths, auto-hide-taskbar variant.
+
+**Next:** roadmap v0.3 complete. Future work starts with a new sprint plan
+(parking lot in `docs/sprint-roadmap.md`).
+
+---
+
 ## Sprint 2 — 2026-12-15 — Functional companion (v0.2.0)
 
 **Goal:** scratchpad + checklist, drag-and-drop capture, 4 window layouts.

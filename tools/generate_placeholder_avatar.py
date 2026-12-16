@@ -147,7 +147,7 @@ def build_sheet():
     return sheet
 
 
-def png_bytes(rows):
+def png_bytes(rows, width=None, height=None):
     def chunk(tag, data):
         c = struct.pack(">I", len(data)) + tag + data
         return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
@@ -157,11 +157,20 @@ def png_bytes(rows):
         raw.append(0)  # filter: none
         for r, g, b, a in row:
             raw += bytes((r, g, b, a))
-    ihdr = struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)  # RGBA8
+    ihdr = struct.pack(">IIBBBBB", width or W, height or H, 8, 6, 0, 0, 0)  # RGBA8
     return (b"\x89PNG\r\n\x1a\n"
             + chunk(b"IHDR", ihdr)
             + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
             + chunk(b"IEND", b""))
+
+
+def ico_bytes(png_data, size=48):
+    """Vista-style .ico embedding one PNG-compressed 32bpp image."""
+    header = struct.pack("<HHH", 0, 1, 1)  # reserved, type=icon, count
+    entry = struct.pack(
+        "<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(png_data), 6 + 16
+    )
+    return header + entry + png_data
 
 
 def main():
@@ -179,6 +188,11 @@ def main():
     (out_dir / "avatar.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {out_dir / 'robot_sheet.png'} ({W}x{H})")
     print(f"wrote {out_dir / 'avatar.json'}")
+    # Exe icon: idle frame 0 as a 48x48 PNG-embedded .ico at the repo root.
+    idle0 = frame_for("idle", 0)
+    ico_path = Path(__file__).resolve().parent.parent / "desktop-pet.ico"
+    ico_path.write_bytes(ico_bytes(png_bytes(idle0, FW, FH), FW))
+    print(f"wrote {ico_path} ({FW}x{FH})")
 
 
 if __name__ == "__main__":

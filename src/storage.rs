@@ -17,6 +17,13 @@ pub struct Settings {
     /// value is written only when the user enables it in the tray menu.
     #[serde(default)]
     pub start_with_windows: bool,
+    /// Perch on the active window's title bar (Sprint 3). Default true.
+    #[serde(default = "default_true")]
+    pub perch_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// One micro-checklist entry (persisted in checklist.json).
@@ -37,11 +44,18 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
+fn default_settings() -> Settings {
+    Settings {
+        perch_enabled: true,
+        ..Default::default()
+    }
+}
+
 pub fn load_settings(dir: &Path) -> Settings {
     std::fs::read_to_string(dir.join("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_else(default_settings)
 }
 
 /// Write via temp file + rename so a crash mid-write never truncates settings.
@@ -115,6 +129,7 @@ mod tests {
             avatar: Some("my-cat".into()),
             x: Some(640),
             start_with_windows: true,
+            perch_enabled: false,
         };
         save_settings(&dir, &settings).unwrap();
         let loaded = load_settings(&dir);
@@ -129,6 +144,7 @@ mod tests {
                 avatar: None,
                 x: None,
                 start_with_windows: false,
+                perch_enabled: true,
             },
         )
         .unwrap();

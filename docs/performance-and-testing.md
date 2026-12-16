@@ -52,8 +52,10 @@ Sprint 1 adds the checked boxes as features land; keep this list current.
 - [ ] (S2) Drop file on pet → appended to note + interact animation (handler unit-tested; real Explorer drag = manual check, synthetic HDROPs don't cross processes)
 - [x] (S2) All 4 layouts correct at 1080p work area, DWM-bounds exact (verified Sprint 2)
 - [ ] (S2) Admin window untouched by layouts (implemented via ignored UIPI failures; needs an elevated-window manual check)
-- [ ] (S3) Load spike → `highLoad` animation; DND on → muted/sleep state
-- [ ] (S3) Perch follows dragged window; multi-monitor crossing at mixed DPI smooth
+- [x] (S3) Load spike → `highLoad` animation (verified Sprint 3, all-core spin + screenshot)
+- [ ] (S3) DND on → muted/sleep state (logic unit-tested; manual Quick Settings check pending)
+- [x] (S3) Perch follows dragged window (verified Sprint 3, exact delta)
+- [ ] (S3) Multi-monitor crossing at mixed DPI smooth (floor math unit-tested; needs a second monitor)
 
 ## Test data & safety
 

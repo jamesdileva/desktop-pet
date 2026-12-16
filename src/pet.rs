@@ -1,5 +1,7 @@
 //! Pet state machine and movement. Pure logic: no Win32, no disk (architecture §3).
 
+use crate::behavior::PetMode;
+
 /// How long the pet walks before pausing for an idle beat.
 const WALK_MS: u32 = 6_000;
 /// Idle pause between walks.
@@ -12,6 +14,8 @@ pub enum PetState {
     Walk,
     Idle,
     Interact,
+    HighLoad,
+    Sleep,
 }
 
 impl PetState {
@@ -21,8 +25,39 @@ impl PetState {
             PetState::Walk => "walk",
             PetState::Idle => "idle",
             PetState::Interact => "interact",
+            PetState::HighLoad => "highLoad",
+            PetState::Sleep => "sleep",
         }
     }
+
+    /// State forced by a non-Normal mode.
+    fn for_mode(mode: PetMode) -> Option<PetState> {
+        match mode {
+            PetMode::Normal => None,
+            PetMode::HighLoad => Some(PetState::HighLoad),
+            PetMode::Sleep => Some(PetState::Sleep),
+        }
+    }
+}
+
+/// One monitor's horizontal span and the Y coordinate of its floor
+/// (work-area bottom = taskbar top when a taskbar is present).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloorRect {
+    pub left: i32,
+    pub right: i32,
+    pub floor_bottom: i32,
+}
+
+/// Floor Y (pet bottom) for a pet whose centre X is `center_x`:
+/// the work-area bottom of the monitor containing that X, so the pet
+/// never walks into dead space when crossing monitor boundaries.
+pub fn floor_bottom_for_x(rects: &[FloorRect], center_x: i32, fallback: i32) -> i32 {
+    rects
+        .iter()
+        .find(|r| center_x >= r.left && center_x < r.right)
+        .map(|r| r.floor_bottom)
+        .unwrap_or(fallback)
 }
 
 /// Frame counts per state, taken from the loaded avatar manifest.
@@ -31,6 +66,8 @@ pub struct FrameCounts {
     pub walk: u32,
     pub idle: u32,
     pub interact: u32,
+    pub high_load: u32,
+    pub sleep: u32,
 }
 
 impl FrameCounts {
@@ -39,6 +76,8 @@ impl FrameCounts {
             PetState::Walk => self.walk,
             PetState::Idle => self.idle,
             PetState::Interact => self.interact,
+            PetState::HighLoad => self.high_load,
+            PetState::Sleep => self.sleep,
         })
         .max(1)
     }
@@ -54,6 +93,7 @@ pub struct Pet {
     frame: u32,
     frame_accum_ms: u32,
     speed_px_per_sec: f64,
+    mode: PetMode,
 }
 
 impl Pet {
@@ -69,6 +109,7 @@ impl Pet {
             frame: 0,
             frame_accum_ms: 0,
             speed_px_per_sec: 28.0,
+            mode: PetMode::Normal,
         }
     }
 
@@ -87,6 +128,34 @@ impl Pet {
 
     pub fn facing_right(&self) -> bool {
         self.facing_right
+    }
+
+    pub fn mode(&self) -> PetMode {
+        self.mode
+    }
+
+    /// Teleport X (clamped to bounds) — used when resuming walking
+    /// after perching somewhere else.
+    pub fn set_x(&mut self, x: i32) {
+        self.x = (x as f64).clamp(self.min_x, self.max_x);
+    }
+
+    /// Apply a behaviour mode. Sleep/HighLoad pin the animation state
+    /// (an in-progress Interact finishes first, then the mode state);
+    /// Normal resumes walking from a pinned state.
+    pub fn set_mode(&mut self, mode: PetMode) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        match PetState::for_mode(mode) {
+            Some(state) if self.state != PetState::Interact => self.enter(state),
+            Some(_) => {} // Interact expiry routes to the mode state.
+            None if matches!(self.state, PetState::HighLoad | PetState::Sleep) => {
+                self.enter(PetState::Walk);
+            }
+            None => {}
+        }
     }
 
     /// Update bounds (e.g. after a display/taskbar change) and clamp inside.
@@ -112,7 +181,10 @@ impl Pet {
         self.state_elapsed_ms = self.state_elapsed_ms.saturating_add(dt_ms);
         match self.state {
             PetState::Interact if self.state_elapsed_ms >= INTERACT_MS => {
-                self.enter(PetState::Walk);
+                match PetState::for_mode(self.mode) {
+                    Some(state) => self.enter(state),
+                    None => self.enter(PetState::Walk),
+                }
             }
             PetState::Idle if self.state_elapsed_ms >= IDLE_MS => {
                 self.enter(PetState::Walk);
@@ -166,6 +238,8 @@ mod tests {
             walk: 6,
             idle: 4,
             interact: 5,
+            high_load: 4,
+            sleep: 3,
         }
     }
 
@@ -215,6 +289,50 @@ mod tests {
         assert_eq!(pet.frame(), 3);
         pet.step(300, counts(), 10); // 6th frame time -> wraps 6 walk frames to 0
         assert_eq!(pet.frame(), 0);
+    }
+
+    #[test]
+    fn sleep_mode_pins_state_and_stops_movement() {
+        let mut pet = Pet::new(100, 0, 1000);
+        pet.set_mode(PetMode::Sleep);
+        assert_eq!(pet.state(), PetState::Sleep);
+        pet.step(1000, counts(), 10);
+        assert_eq!(pet.x(), 100); // no walking while asleep
+        pet.set_mode(PetMode::Normal);
+        assert_eq!(pet.state(), PetState::Walk);
+        pet.step(1000, counts(), 10);
+        assert!(pet.x() > 100);
+    }
+
+    #[test]
+    fn interact_during_high_load_returns_to_high_load() {
+        let mut pet = Pet::new(100, 0, 1000);
+        pet.set_mode(PetMode::HighLoad);
+        pet.interact();
+        assert_eq!(pet.state(), PetState::Interact);
+        pet.step(INTERACT_MS, counts(), 10);
+        assert_eq!(pet.state(), PetState::HighLoad);
+    }
+
+    #[test]
+    fn floor_follows_monitor_boundaries() {
+        let rects = [
+            FloorRect {
+                left: 0,
+                right: 1920,
+                floor_bottom: 1040,
+            },
+            FloorRect {
+                left: 1920,
+                right: 3840,
+                floor_bottom: 2120,
+            },
+        ];
+        assert_eq!(floor_bottom_for_x(&rects, 960, 0), 1040);
+        assert_eq!(floor_bottom_for_x(&rects, 1919, 0), 1040);
+        assert_eq!(floor_bottom_for_x(&rects, 1920, 0), 2120);
+        assert_eq!(floor_bottom_for_x(&rects, 3000, 0), 2120);
+        assert_eq!(floor_bottom_for_x(&rects, 99999, 555), 555);
     }
 
     #[test]

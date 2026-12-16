@@ -3,7 +3,9 @@
 //! these helpers, never to raw `windows` calls.
 
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WIN32_ERROR, WPARAM};
+use windows::Win32::Foundation::{
+    FILETIME, HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WIN32_ERROR, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::CreateBitmap;
 use windows::Win32::Graphics::Gdi::{
@@ -11,12 +13,18 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HDC, RGBQUAD, ReleaseDC, SelectObject,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    EnumDisplayMonitors, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
     RegOpenKeyExW, RegSetValueExW,
+};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::UI::Accessibility::{
+    HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent, WINEVENTPROC,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, RegisterHotKey, SetFocus, UnregisterHotKey, VK_SPACE,
@@ -27,11 +35,12 @@ use windows::Win32::UI::Shell::{
     QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage, SHQueryUserNotificationState, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, CreateWindowExW, EnumWindows, GWLP_HWNDPARENT, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    ICONINFO, IsDialogMessageW, IsIconic, IsWindowVisible, IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE,
-    SWP_NOACTIVATE, SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA,
-    WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE,
+    CreateIconIndirect, CreateWindowExW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GWLP_HWNDPARENT,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, ICONINFO, IsDialogMessageW, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SendMessageW,
+    SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX,
+    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -43,11 +52,111 @@ pub const TRAY_CALLBACK_MSG: u32 = 0x8001;
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_TIP: &str = "Desktop Pet";
 
-/// True when a fullscreen app, presentation, or DND ("busy") state is active.
-pub fn is_fullscreen_or_busy() -> bool {
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY,
-        Err(_) => false,
+/// True only for a D3D fullscreen app (game/video) — Sprint 3 hides the
+/// pet entirely in this state. The broader BUSY state (DND/presentation)
+/// instead puts the pet to sleep (see `is_busy`).
+pub fn is_d3d_fullscreen() -> bool {
+    matches!(unsafe { SHQueryUserNotificationState() }, Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
+/// True when the shell reports the user as busy (Do Not Disturb /
+/// presentation). The pet sleeps rather than hides in this state.
+pub fn is_busy() -> bool {
+    matches!(unsafe { SHQueryUserNotificationState() }, Ok(s) if s == QUNS_BUSY)
+}
+
+/// `(idle, kernel, user)` times in 100ns units from `GetSystemTimes`.
+pub fn system_times() -> Option<(u64, u64, u64)> {
+    unsafe {
+        let mut idle = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        GetSystemTimes(
+            Some(&mut idle as *mut FILETIME),
+            Some(&mut kernel as *mut FILETIME),
+            Some(&mut user as *mut FILETIME),
+        )
+        .ok()?;
+        let to_u64 = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+        Some((to_u64(&idle), to_u64(&kernel), to_u64(&user)))
+    }
+}
+
+/// Physical memory load percentage (0-100) from `GlobalMemoryStatusEx`.
+pub fn memory_load_pct() -> f64 {
+    let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    mem.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    match unsafe { GlobalMemoryStatusEx(&mut mem) } {
+        Ok(()) => mem.dwMemoryLoad as f64,
+        Err(_) => 0.0,
+    }
+}
+
+/// One display monitor's full rect and work-area rect.
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayMonitor {
+    pub monitor: RECT,
+    pub work: RECT,
+}
+
+/// Enumerate all monitors with their monitor/work rects.
+pub fn monitors() -> Vec<DisplayMonitor> {
+    unsafe extern "system" fn cb(
+        hmonitor: HMONITOR,
+        _hdc: windows::Win32::Graphics::Gdi::HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<HMONITOR>) };
+        list.push(hmonitor);
+        BOOL(1)
+    }
+    let mut handles: Vec<HMONITOR> = Vec::new();
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(cb),
+            LPARAM(&mut handles as *mut Vec<HMONITOR> as isize),
+        )
+    };
+    let mut out = Vec::new();
+    for h in handles {
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(h, &mut info) }.as_bool() {
+            out.push(DisplayMonitor {
+                monitor: info.rcMonitor,
+                work: info.rcWork,
+            });
+        }
+    }
+    out
+}
+
+pub fn is_window(hwnd: HWND) -> bool {
+    unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
+/// Install the system-wide foreground-change hook (out-of-context:
+/// callbacks arrive on the installing thread's message queue).
+pub fn install_foreground_hook(proc: WINEVENTPROC) -> HWINEVENTHOOK {
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    }
+}
+
+pub fn unhook_foreground_hook(hook: HWINEVENTHOOK) {
+    if !hook.is_invalid() {
+        let _ = unsafe { UnhookWinEvent(hook) };
     }
 }
 
@@ -394,6 +503,21 @@ fn window_class(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len as usize])
 }
 
+/// A normal top-level app window: visible, not minimised, not a tool
+/// window, not owned (dialog-like), not a shell window.
+fn is_layout_candidate(h: HWND) -> bool {
+    unsafe { IsWindowVisible(h) }.as_bool()
+        && !is_iconic(h)
+        && (unsafe { GetWindowLongPtrW(h, GWLP_EXSTYLE_VALUE) } & 0x80) == 0 // WS_EX_TOOLWINDOW
+        && unsafe { GetWindowLongPtrW(h, GWLP_HWNDPARENT) } == 0
+        && !SHELL_CLASSES.contains(&window_class(h).as_str())
+}
+
+/// A window the pet may perch on: a layout candidate that is not ours.
+pub fn is_perchable(h: HWND, pet: HWND, scratchpad: Option<HWND>) -> bool {
+    !h.0.is_null() && h != pet && Some(h) != scratchpad && is_layout_candidate(h)
+}
+
 /// Top-level windows eligible for layout moving, in Z-order (EnumWindows
 /// order). Excludes: our own windows, invisible/minimised windows, tool
 /// windows, shell windows, and owned (dialog-like) windows.
@@ -405,18 +529,8 @@ pub fn eligible_windows(pet: HWND, scratchpad: Option<HWND>) -> Vec<HWND> {
     }
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let state = unsafe { &mut *(lparam.0 as *mut Collect) };
-        let excluded = |h: HWND| {
-            h == state.pet
-                || Some(h) == state.scratchpad
-                || !unsafe { IsWindowVisible(h) }.as_bool()
-                || is_iconic(h)
-                || (unsafe { GetWindowLongPtrW(h, GWLP_EXSTYLE_VALUE) } & 0x80) != 0 // WS_EX_TOOLWINDOW
-                || {
-                    let owner = unsafe { GetWindowLongPtrW(h, GWLP_HWNDPARENT) };
-                    owner != 0
-                }
-                || SHELL_CLASSES.contains(&window_class(h).as_str())
-        };
+        let excluded =
+            |h: HWND| h == state.pet || Some(h) == state.scratchpad || !is_layout_candidate(h);
         if !excluded(hwnd) {
             state.out.push(hwnd);
         }

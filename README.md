@@ -6,11 +6,10 @@ games/video, pops out a scratchpad on click, and arranges your windows
 one-click on right-click. Single native `.exe` — no installer, no runtime,
 no telemetry.
 
-> **Status: v0.2.0 released (Sprint 2).** Download `desktop-pet.exe` from
+> **Status: v0.3.0 released (Sprint 3 + polish/audit — final planned release).**
+> Download `desktop-pet.exe` from
 > [Releases](https://github.com/jamesdileva/desktop-pet/releases) — one file,
-> just run it. Measured idle footprint: ~17 MB RAM after using the scratchpad
-> (~11 MB before first open), ~0% CPU (see worklog).
-> Next: Sprint 3 (load-reactive states, window perching, multi-monitor).
+> just run it. Measured idle footprint: ~12–17 MB RAM, ~0% CPU (see worklog).
 > See the [sprint roadmap](docs/sprint-roadmap.md).
 
 ## Design goals
@@ -33,8 +32,11 @@ Full reasoning and trade-offs: [docs/architecture.md](docs/architecture.md) ·
   5-row checklist, drag-&-drop file capture onto the pet, one-click window
   layouts from the tray Layout menu (50/50, 70% centre, 70/30, minimise
   others), opt-in "Start with Windows" (off by default).
-- **Sprint 3 (v0.3):** reactions to CPU/RAM load, perching on the active
-  window's title bar, multi-monitor roaming.
+- **Sprint 3 (v0.3) — done:** reactions to CPU/RAM load (exertion animation;
+  sleep animation while Windows reports busy/DND), perching on the active
+  window's title bar and following it when dragged (toggleable, on by
+  default), multi-monitor roaming with per-monitor taskbar floors. Plus a
+  polish/audit pass: exe icon, hardened PNG decoding, full code audit.
 
 Details and acceptance criteria: [docs/sprint-roadmap.md](docs/sprint-roadmap.md)
 

@@ -79,25 +79,32 @@ Acceptance (verified — see worklog; two items pending manual checks):
 
 Out of scope: load-reactive animation, perching, multi-monitor.
 
-## Sprint 3 — Smart reactions & multi-monitor (v0.3.0)
+## Sprint 3 — Smart reactions & multi-monitor (v0.3.0) — done 2026-12-15 (+ polish/audit)
 
-Goal: the pet reacts to the machine and follows your setup.
+Goal: the pet reacts to the machine and follows your setup. Owner added a
+polish + audit pass as the closing activity of this final planned sprint.
 
 Scope:
 - Load sampling every 3 s via `GetSystemTimes` + `GlobalMemoryStatusEx`:
-  CPU > 75% or RAM > 85% → `highLoad` state; DND active → sleep/muted state
+  CPU ≥75% or RAM ≥90% → `highLoad` state (RAM threshold raised from the
+  blueprint's 85% — see worklog deviation); shell busy/DND → sleep state
 - Active-window perching (toggle, default on): foreground hook + DWM bounds,
   pet rides the title-bar edge and follows drags
 - Multi-monitor roaming: per-monitor floor clamp across differing DPI/resolution
+- Polish/audit: exe icon, version 0.3.0, panic-surface + pedantic-clippy
+  review, PNG decode hardening
 
 Acceptance:
-- [ ] Spinning a CPU core for 10 s flips the pet to `highLoad` within one poll cycle; drops back after
-- [ ] Perch tracks a dragged window with no visible lag-jitter at 10 FPS
-- [ ] Crossing a 100% → 150% DPI boundary causes no size jump or dead-space walking
+- [x] All-core CPU load flips the pet to `highLoad` within one poll cycle; recovers after (one core of 12 is ~8% system-wide and correctly does not trigger)
+- [x] Perch tracks a moved window exactly (Δ verified programmatically; 10 FPS ticks)
+- [ ] Crossing a 100% → 150% DPI boundary causes no size jump or dead-space walking — floor math unit-tested; live crossing needs a second monitor (single-monitor machine)
+- [x] DND → sleep state logic unit-tested (manual Quick Settings check pending — no automation trigger for `QUNS_BUSY`)
 
 Out of scope: anything not above — new features go through a new sprint plan.
 
 ## Beyond v0.3 (parking lot, needs its own sprint plan)
 
-More avatar packs · optional startup behaviour per Sprint 2 decision ·
-release automation (tag → exe + SHA256 in GitHub Release) · icons/branding.
+More avatar packs · release automation (tag → exe + SHA256 in GitHub Release,
+currently manual) · OLE highlighted-text drags · manual-check backlog:
+Explorer file drag, elevated/maximised layout paths, auto-hide taskbar,
+DND sleep trigger, two-monitor DPI crossing.

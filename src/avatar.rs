@@ -192,6 +192,17 @@ pub fn decode_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
             info.color_type, info.bit_depth
         ));
     }
+    // Frame slicing indexes width*height*4 bytes; never trust a short buffer.
+    let expected = (info.width as usize)
+        .checked_mul(info.height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "PNG dimensions overflow".to_string())?;
+    if buf.len() != expected {
+        return Err(format!(
+            "PNG decoded to {} bytes, expected {expected}",
+            buf.len()
+        ));
+    }
     Ok((buf, info.width, info.height))
 }
 

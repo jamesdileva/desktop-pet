@@ -4,6 +4,7 @@
 
 mod animation;
 mod avatar;
+mod behavior;
 mod layouts;
 mod pet;
 mod scratchpad;
@@ -11,8 +12,9 @@ mod storage;
 mod win32;
 
 use avatar::{EMBEDDED_PACK_ID, PackInfo};
-use pet::{FrameCounts, Pet};
+use pet::{FloorRect, FrameCounts, Pet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -35,14 +37,23 @@ use windows::core::w;
 
 const ANIM_TIMER: usize = 1;
 const POLL_TIMER: usize = 2;
+const TELEMETRY_TIMER: usize = 3;
 const ANIM_MS: u32 = 100; // 10 FPS
 const POLL_MS: u32 = 2000;
+const TELEMETRY_MS: u32 = 3000;
+
+/// Posted to the pet window when the foreground window changes (perching).
+const PERCH_CALLBACK_MSG: u32 = 0x8002;
+
+/// Pet window handle for the WinEvent callback (set at startup).
+static PET_HWND: AtomicUsize = AtomicUsize::new(0);
 
 const MENU_SHOW_HIDE: usize = 1001;
 const MENU_PAUSE: usize = 1002;
 const MENU_EXIT: usize = 1003;
 const MENU_SCRATCHPAD: usize = 1004;
 const MENU_AUTOSTART: usize = 1005;
+const MENU_PERCH: usize = 1006;
 const MENU_PACK_BASE: usize = 2000;
 const MENU_LAYOUT_BASE: usize = 3000; // +0 split, +1 center, +2 sidebar, +3 minimize others
 
@@ -85,6 +96,13 @@ struct PetApp {
     /// Foreground window captured when the tray menu opens (the menu
     /// itself would otherwise steal "active window" from layouts).
     active_window: HWND,
+    monitors: Vec<FloorRect>,
+    load_monitor: behavior::LoadMonitor,
+    prev_times: Option<(u64, u64, u64)>,
+    perch_hwnd: HWND,
+    win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    draw_x: i32,
+    draw_y: i32,
 }
 
 impl PetApp {
@@ -93,11 +111,56 @@ impl PetApp {
             walk: self.avatar.frame_count("walk"),
             idle: self.avatar.frame_count("idle"),
             interact: self.avatar.frame_count("interact"),
+            high_load: self.avatar.frame_count("highLoad"),
+            sleep: self.avatar.frame_count("sleep"),
         }
     }
 
+    /// Y of the pet window when standing on the floor (taskbar top / work
+    /// area bottom) of the monitor under `x`.
+    fn floor_y(&self, x: i32) -> i32 {
+        let fw = self.avatar.frame_width() as i32;
+        let fh = self.avatar.frame_height() as i32;
+        pet::floor_bottom_for_x(&self.monitors, x + fw / 2, self.taskbar.top) - fh
+    }
+
     fn pet_y(&self) -> i32 {
-        self.taskbar.bottom - self.avatar.frame_height() as i32
+        self.floor_y(self.pet.x())
+    }
+
+    fn walk_bounds(&self) -> (i32, i32) {
+        let fw = self.avatar.frame_width() as i32;
+        if self.monitors.is_empty() {
+            (self.taskbar.left, self.taskbar.right - fw)
+        } else {
+            (
+                self.monitors.iter().map(|m| m.left).min().unwrap_or(0),
+                self.monitors
+                    .iter()
+                    .map(|m| m.right)
+                    .max()
+                    .unwrap_or(self.taskbar.right)
+                    - fw,
+            )
+        }
+    }
+
+    /// Where the pet sits on its perch window (top-right of the title
+    /// bar, feet overlapping the top edge), if currently perched.
+    fn perch_pos(&self) -> Option<(i32, i32)> {
+        let target = self.perch_hwnd;
+        if target.0.is_null() || !win32::is_window(target) || win32::is_iconic(target) {
+            return None;
+        }
+        let vis = win32::dwm_visible_rect(target)
+            .map(|r| (r.right, r.top))
+            .unwrap_or_else(|| {
+                let r = win32::window_rect(target);
+                (r.right, r.top)
+            });
+        let fw = self.avatar.frame_width() as i32;
+        let fh = self.avatar.frame_height() as i32;
+        Some((vis.0 - fw - 12, vis.1 - fh + 6))
     }
 
     fn visible(&self) -> bool {
@@ -153,22 +216,59 @@ impl PetApp {
                 }
             }
         }
+        let (dx, dy) = match self.perch_pos() {
+            Some(p) => p,
+            None => (self.pet.x(), self.pet_y()),
+        };
+        self.draw_x = dx;
+        self.draw_y = dy;
         if let Some(painter) = &self.painter
-            && let Err(e) = painter.draw(self.hwnd, &self.current_frame, self.pet.x(), self.pet_y())
+            && let Err(e) = painter.draw(self.hwnd, &self.current_frame, dx, dy)
         {
             storage::log_line(&self.data_dir, &format!("UpdateLayeredWindow failed: {e}"));
         }
     }
 
     fn tick(&mut self) {
+        // Drop a dead/minimised perch and resume walking from there.
+        if !self.perch_hwnd.0.is_null()
+            && (!win32::is_window(self.perch_hwnd) || win32::is_iconic(self.perch_hwnd))
+        {
+            let x = self.draw_x;
+            self.perch_hwnd = HWND::default();
+            self.pet.set_x(x);
+        }
         let counts = self.counts();
         let fps = self.avatar.fps();
         self.pet.step(ANIM_MS, counts, fps);
         self.redraw();
     }
 
+    /// Sample CPU/RAM and the shell busy state; drive Sleep/HighLoad modes.
+    fn sample_telemetry(&mut self) {
+        let now = win32::system_times();
+        let cpu = match (self.prev_times, now) {
+            (Some(prev), Some(cur)) => behavior::cpu_percent(prev, cur),
+            _ => 0.0,
+        };
+        self.prev_times = now;
+        let mem = win32::memory_load_pct();
+        let high = self.load_monitor.update(cpu, mem);
+        let mode = behavior::pick_mode(high, win32::is_busy());
+        if mode != self.pet.mode() {
+            storage::log_line(
+                &self.data_dir,
+                &format!("telemetry mode -> {mode:?} (cpu {cpu:.0}%, mem {mem:.0}%)"),
+            );
+            self.pet.set_mode(mode);
+            if self.visible() && !self.paused {
+                self.redraw();
+            }
+        }
+    }
+
     fn poll_fullscreen(&mut self) {
-        let now = win32::is_fullscreen_or_busy();
+        let now = win32::is_d3d_fullscreen();
         if now != self.fullscreen {
             self.fullscreen = now;
             if now && self.scratchpad.is_some() {
@@ -185,9 +285,51 @@ impl PetApp {
     fn refresh_taskbar(&mut self) {
         if let Some(rect) = win32::taskbar_rect() {
             self.taskbar = rect;
-            let w = self.avatar.frame_width() as i32;
-            self.pet.set_bounds(rect.left, rect.right - w);
         }
+        self.monitors = win32::monitors()
+            .iter()
+            .map(|m| FloorRect {
+                left: m.monitor.left,
+                right: m.monitor.right,
+                floor_bottom: m.work.bottom,
+            })
+            .collect();
+        if self.monitors.is_empty() {
+            self.monitors.push(FloorRect {
+                left: self.taskbar.left,
+                right: self.taskbar.right,
+                floor_bottom: self.taskbar.top,
+            });
+        }
+        let (lo, hi) = self.walk_bounds();
+        self.pet.set_bounds(lo, hi);
+        self.redraw();
+    }
+
+    fn on_foreground_changed(&mut self, hwnd: HWND) {
+        if !self.settings.perch_enabled {
+            return;
+        }
+        let scratch = self.scratchpad.as_ref().map(|s| s.hwnd);
+        if win32::is_perchable(hwnd, self.hwnd, scratch) {
+            self.perch_hwnd = hwnd;
+            self.redraw();
+        }
+    }
+
+    fn toggle_perch(&mut self) {
+        self.settings.perch_enabled = !self.settings.perch_enabled;
+        if !self.settings.perch_enabled {
+            let x = self.draw_x;
+            self.perch_hwnd = HWND::default();
+            self.pet.set_x(x);
+        } else if let Some(fg) = {
+            let fg = win32::foreground_window();
+            (!fg.0.is_null()).then_some(fg)
+        } {
+            self.on_foreground_changed(fg);
+        }
+        self.save();
         self.redraw();
     }
 
@@ -256,8 +398,8 @@ impl PetApp {
         self.current_pack_id = pack_id;
         let w = self.avatar.frame_width() as i32;
         let h = self.avatar.frame_height() as i32;
-        self.pet
-            .set_bounds(self.taskbar.left, self.taskbar.right - w);
+        let (lo, hi) = self.walk_bounds();
+        self.pet.set_bounds(lo, hi);
         if let Err(e) = win32::move_window(self.hwnd, self.pet.x(), self.pet_y(), w, h) {
             storage::log_line(&self.data_dir, &format!("resize pet window failed: {e}"));
         }
@@ -315,10 +457,9 @@ impl PetApp {
         const CARD_H: i32 = 364;
         let work = win32::work_area_for_window(self.hwnd);
         let x = self
-            .pet
-            .x()
+            .draw_x
             .clamp(work.left, (work.right - CARD_W).max(work.left));
-        let mut y = self.pet_y() - CARD_H - 6;
+        let mut y = self.draw_y - CARD_H - 6;
         if y < work.top {
             y = work.top;
         }
@@ -538,6 +679,15 @@ impl PetApp {
                 }
             );
             let _ = AppendMenuW(menu, MF_STRING, MENU_AUTOSTART, wide.get(&autostart_label));
+            let perch_label = format!(
+                "{} Perch on active window",
+                if self.settings.perch_enabled {
+                    "• "
+                } else {
+                    ""
+                }
+            );
+            let _ = AppendMenuW(menu, MF_STRING, MENU_PERCH, wide.get(&perch_label));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, wide.get(""));
             let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
 
@@ -555,6 +705,7 @@ impl PetApp {
             MENU_PAUSE => self.toggle_pause(),
             MENU_SCRATCHPAD => self.toggle_scratchpad(),
             MENU_AUTOSTART => self.toggle_autostart(),
+            MENU_PERCH => self.toggle_perch(),
             MENU_LAYOUT_BASE => layouts::apply(
                 layouts::LayoutKind::Split50,
                 self.hwnd,
@@ -651,6 +802,35 @@ unsafe extern "system" fn scratch_wnd_proc(
     }
 }
 
+/// WinEvent foreground callback (runs on the pet's UI thread via the
+/// out-of-context hook's message delivery). Posts the new foreground
+/// window to the pet window; all state changes happen in the wndproc.
+unsafe extern "system" fn foreground_hook_proc(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_thread: u32,
+    _event_time: u32,
+) {
+    if event != 3 {
+        // EVENT_SYSTEM_FOREGROUND
+        return;
+    }
+    let pet = PET_HWND.load(Ordering::SeqCst);
+    if pet != 0 {
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(pet as *mut std::ffi::c_void)),
+                PERCH_CALLBACK_MSG,
+                WPARAM(hwnd.0 as usize),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -676,6 +856,7 @@ unsafe extern "system" fn wnd_proc(
                 match wparam.0 {
                     x if x == ANIM_TIMER => app.tick(),
                     x if x == POLL_TIMER => app.poll_fullscreen(),
+                    x if x == TELEMETRY_TIMER => app.sample_telemetry(),
                     _ => {}
                 }
                 windows::Win32::Foundation::LRESULT(0)
@@ -683,8 +864,8 @@ unsafe extern "system" fn wnd_proc(
             WM_NCHITTEST => {
                 let sx = ((lparam.0 as u32) & 0xffff) as u16 as i16 as i32;
                 let sy = (((lparam.0 as u32) >> 16) & 0xffff) as u16 as i16 as i32;
-                let lx = sx - app.pet.x();
-                let ly = sy - app.pet_y();
+                let lx = sx - app.draw_x;
+                let ly = sy - app.draw_y;
                 let fw = app.avatar.frame_width() as i32;
                 let fh = app.avatar.frame_height() as i32;
                 let alpha = if lx >= 0 && ly >= 0 && lx < fw && ly < fh {
@@ -730,6 +911,11 @@ unsafe extern "system" fn wnd_proc(
                 app.handle_command(id);
                 windows::Win32::Foundation::LRESULT(0)
             }
+            PERCH_CALLBACK_MSG => {
+                let target = HWND(wparam.0 as *mut std::ffi::c_void);
+                app.on_foreground_changed(target);
+                windows::Win32::Foundation::LRESULT(0)
+            }
             win32::TRAY_CALLBACK_MSG => {
                 match lparam.0 as u32 {
                     WM_RBUTTONUP => app.show_tray_menu(),
@@ -753,8 +939,10 @@ unsafe extern "system" fn wnd_proc(
             WM_DESTROY => {
                 app.close_scratchpad();
                 win32::unregister_hotkey(hwnd, HOTKEY_ID);
+                win32::unhook_foreground_hook(app.win_event_hook);
                 let _ = KillTimer(Some(hwnd), ANIM_TIMER);
                 let _ = KillTimer(Some(hwnd), POLL_TIMER);
+                let _ = KillTimer(Some(hwnd), TELEMETRY_TIMER);
                 app.anim_timer_on = false;
                 if let Some(mut painter) = app.painter.take() {
                     painter.cleanup();
@@ -844,13 +1032,37 @@ fn run() -> i32 {
         let taskbar = win32::taskbar_rect().unwrap_or_else(fallback_shape);
         let fw = avatar.frame_width() as i32;
         let fh = avatar.frame_height() as i32;
-        let min_x = taskbar.left;
-        let max_x = taskbar.right - fw;
+        let mut monitors: Vec<FloorRect> = win32::monitors()
+            .iter()
+            .map(|m| FloorRect {
+                left: m.monitor.left,
+                right: m.monitor.right,
+                floor_bottom: m.work.bottom,
+            })
+            .collect();
+        if monitors.is_empty() {
+            monitors.push(FloorRect {
+                left: taskbar.left,
+                right: taskbar.right,
+                floor_bottom: taskbar.top,
+            });
+        }
+        let min_x = monitors
+            .iter()
+            .map(|m| m.left)
+            .min()
+            .unwrap_or(taskbar.left);
+        let max_x = monitors
+            .iter()
+            .map(|m| m.right)
+            .max()
+            .unwrap_or(taskbar.right)
+            - fw;
         let start_x = settings
             .x
             .unwrap_or((taskbar.left + taskbar.right) / 2 - fw / 2)
             .clamp(min_x, max_x.max(min_x));
-        let start_y = taskbar.bottom - fh;
+        let start_y = pet::floor_bottom_for_x(&monitors, start_x + fw / 2, taskbar.top) - fh;
         let pet = Pet::new(start_x, min_x, max_x);
 
         // Tray icon from the first idle frame, falling back to a stock icon.
@@ -859,13 +1071,19 @@ fn run() -> i32 {
             .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
 
         let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        // Exe icon resource (id 1, from desktop-pet.ico via build.rs).
+        let app_icon = LoadIconW(
+            Some(hinstance),
+            windows::core::PCWSTR(std::ptr::without_provenance_mut(1)),
+        )
+        .unwrap_or_default();
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinstance,
-            hIcon: HICON::default(),
+            hIcon: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH::default(),
             lpszMenuName: windows::core::PCWSTR::null(),
@@ -881,7 +1099,7 @@ fn run() -> i32 {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinstance,
-            hIcon: HICON::default(),
+            hIcon: app_icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hbrBackground: windows::Win32::Graphics::Gdi::GetSysColorBrush(
                 windows::Win32::Graphics::Gdi::COLOR_WINDOW,
@@ -912,6 +1130,13 @@ fn run() -> i32 {
             anim_timer_on: false,
             scratchpad: None,
             active_window: HWND::default(),
+            monitors,
+            load_monitor: behavior::LoadMonitor::new(),
+            prev_times: None,
+            perch_hwnd: HWND::default(),
+            win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK::default(),
+            draw_x: start_x,
+            draw_y: start_y,
         });
         let app_ptr = Box::into_raw(app);
         let hwnd = match CreateWindowExW(
@@ -945,7 +1170,17 @@ fn run() -> i32 {
             storage::log_line(&data_dir, "Shell_NotifyIconW(NIM_ADD) failed");
         }
         app_ref.refresh_visibility();
+        PET_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
+        app_ref.win_event_hook = win32::install_foreground_hook(Some(foreground_hook_proc));
+        if app_ref.win_event_hook.is_invalid() {
+            storage::log_line(
+                &data_dir,
+                "SetWinEventHook(foreground) failed; perching unavailable",
+            );
+        }
+        app_ref.on_foreground_changed(win32::foreground_window());
         SetTimer(Some(hwnd), POLL_TIMER, POLL_MS, None);
+        SetTimer(Some(hwnd), TELEMETRY_TIMER, TELEMETRY_MS, None);
         win32::drag_accept_files(hwnd);
         if let Err(e) = win32::register_scratchpad_hotkey(hwnd, HOTKEY_ID) {
             storage::log_line(
