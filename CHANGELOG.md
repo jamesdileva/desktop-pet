@@ -6,6 +6,16 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-15
+
+### Changed
+- The companion cat no longer lives with the dog: it **visits
+  occasionally** (every ~45–80s for ~30s) — appears at the edge ahead of
+  the dog, gets chased around, they snuggle, one runs off, and the cat
+  leaves and disappears. Visits pause (not cancel) while the system is
+  under load. This also fixes the cat/dog left-right "tweaking" jitter at
+  span edges (flee direction now flips only at the edge, with hysteresis).
+
 ## [0.5.1] - 2026-12-15
 
 ### Added

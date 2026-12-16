@@ -6,7 +6,7 @@ games/video, pops out a scratchpad on click, and arranges your windows
 one-click on right-click. Single native `.exe` — no installer, no runtime,
 no telemetry.
 
-> **Status: v0.5.1 released (Sprint 5 + Free Roam).**
+> **Status: v0.5.2 released (Sprint 5.1 follow-ups + rare cat visits).**
 > Download `desktop-pet.exe` from
 > [Releases](https://github.com/jamesdileva/desktop-pet/releases) — one file,
 > just run it. Measured idle footprint: ~12–17 MB RAM, ~0% CPU (see worklog).
