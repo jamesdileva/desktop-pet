@@ -139,7 +139,8 @@ Acceptance:
 - [x] Dropped over a window → perches there; dropped over desktop/taskbar → gravity fall to floor (sampled)
 - [x] Dance cycle unit-tested
 - [x] Dog select → companion cat exists/moves; removed on switch away
-- [x] Snuggle encounters: pair converges, snuggles, then alternately dog/cat gets up and runs off (dog departure live-verified)
+- [x] Snuggle encounters: pair converges, snuggles face-to-face, then alternately dog/cat gets up and runs off (dog departure live-verified)
+- [x] Roam chase steering (dog pursues, cat flees/turns at edges); companion cat drawn smaller (34px vs dog 48px)
 - [x] Cat/dog lead with their heads in both directions (screenshots)
 - [x] Start with Windows toggle verified on/off (registry + setting)
 

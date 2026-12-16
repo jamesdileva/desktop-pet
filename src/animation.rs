@@ -22,6 +22,25 @@ pub fn render_frame_into(
     flip: bool,
     out: &mut Vec<u8>,
 ) {
+    let (fw, fh) = (
+        avatar.frame_width() as usize,
+        avatar.frame_height() as usize,
+    );
+    render_frame_scaled(avatar, state, frame_index, flip, fw, fh, out);
+}
+
+/// Render a frame scaled to `out_w`×`out_h` (nearest-neighbour; used to
+/// draw the companion cat smaller than the dog).
+#[allow(clippy::too_many_arguments)]
+pub fn render_frame_scaled(
+    avatar: &Avatar,
+    state: &str,
+    frame_index: u32,
+    flip: bool,
+    out_w: usize,
+    out_h: usize,
+    out: &mut Vec<u8>,
+) {
     debug_assert_eq!(
         avatar.rgba.len(),
         (avatar.width * avatar.height * 4) as usize,
@@ -34,12 +53,16 @@ pub fn render_frame_into(
     let row = spec.row as usize;
 
     out.clear();
-    out.resize(fw * fh * 4, 0);
-    for y in 0..fh {
-        for x in 0..fw {
-            let src_x = if flip { fw - 1 - x } else { x };
+    out.resize(out_w * out_h * 4, 0);
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let src_y = (y * fh) / out_h.max(1);
+            let mut src_x = (x * fw) / out_w.max(1);
+            if flip {
+                src_x = fw - 1 - src_x;
+            }
             let sx = col * fw + src_x;
-            let sy = row * fh + y;
+            let sy = row * fh + src_y;
             let i = (sy * avatar.width as usize + sx) * 4;
             let (r, g, b, a) = (
                 avatar.rgba[i],
@@ -47,7 +70,7 @@ pub fn render_frame_into(
                 avatar.rgba[i + 2],
                 avatar.rgba[i + 3],
             );
-            let o = (y * fw + x) * 4;
+            let o = (y * out_w + x) * 4;
             out[o] = premultiply(b, a);
             out[o + 1] = premultiply(g, a);
             out[o + 2] = premultiply(r, a);
@@ -119,6 +142,24 @@ mod tests {
         let f = render_frame(&a, "idle", 0, true);
         assert_eq!(f[3], 128); // first pixel is now the half-alpha one
         assert_eq!(f[7], 255);
+    }
+
+    #[test]
+    fn scaled_render_nearest_neighbour() {
+        let a = tiny_avatar();
+        let mut out = Vec::new();
+        render_frame_scaled(&a, "idle", 0, false, 4, 1, &mut out);
+        assert_eq!(out.len(), 16);
+        // Downscale source is 2px wide -> 4px wide: px0,px0,px1,px1.
+        assert_eq!(&out[0..4], &[0, 0, 255, 255]); // red
+        assert_eq!(&out[4..8], &[0, 0, 255, 255]); // red again
+        assert_eq!(out[8], 0); // green (premultiplied G=0 in B channel)
+        assert_eq!(out[11], 128); // alpha of px1
+        assert_eq!(out[15], 128);
+        // Upscale 2x: each source pixel doubles.
+        let mut up = Vec::new();
+        render_frame_scaled(&a, "idle", 1, false, 4, 1, &mut up);
+        assert_eq!(&up[0..4], &[255, 0, 0, 255]); // blue px0 -> BGRA
     }
 
     #[test]

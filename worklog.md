@@ -42,6 +42,14 @@ drawn at a static perch point while its walk logic ran invisibly underneath.
   even encounters, cat on odd — count-parity driven). Live-verified: the
   pair came together (screenshot pile-up) and the dog departed while the
   cat stayed; the cat-departure branch is the symmetric code path.
+- Follow-up fixes (owner-reported, before release): companion cat is now
+  drawn at 34px vs the dog's 48px (`render_frame_scaled` nearest-neighbour);
+  roam mode is real chase steering (cat flees at 58px/s turning at span
+  edges, dog pursues at 50px/s targeting just behind the cat — previously
+  both wandered independently and the dog often just sat in idle); snuggle
+  entry now explicitly faces the pair toward each other (they previously
+  kept approach facings and could sit butt-to-butt — screenshot-verified
+  nose-to-nose after the fix).
 - Facing fix: cat/dog sheets are now generated mirrored to face right
   (engine convention); avatar spec documents the convention. Screenshot-
   verified head-leading in both travel directions.

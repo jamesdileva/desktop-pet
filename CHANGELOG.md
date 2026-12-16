@@ -17,8 +17,11 @@ All notable changes to Desktop Pet. Format follows
   to the floor. (Building on Sprint 4's grab-to-move.)
 - **Dance**: every other idle pause ends in a little hop-and-spin flourish.
 - **Snuggle encounters**: with the dog active, the cat periodically comes
-  over, they snuggle together (paws up, swaying), then take turns getting
-  up and running off — the dog one time, the cat the next.
+  over, they snuggle together face-to-face (paws up, swaying), then take
+  turns getting up and running off — the dog one time, the cat the next.
+  Between encounters the dog actively chases the cat (the cat flees, turns
+  at the edge, and the dog pursues) — and the companion cat is drawn
+  smaller than the dog (34px vs 48px).
 
 ### Fixed
 - **"Stuck" pet**: while perched, the pet now *walks along* the window's
