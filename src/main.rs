@@ -79,29 +79,30 @@ struct FallingState {
     vy: f64,
 }
 
-/// Dog+cat snuggle encounter phases (Sprint 5): they come together,
-/// snuggle, then take turns getting up and running off.
+/// Dog+cat visit phases (Sprint 5/5.1): the cat visits rarely — chase,
+/// snuggle face-to-face, one of them gets up and runs off, then the cat
+/// leaves and disappears until the next visit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EncounterPhase {
-    Approach,
+    Chase,
     Snuggle,
     DepartDog,
     DepartCat,
-    Settle,
+    CatExit,
 }
 
 struct Encounter {
     phase: EncounterPhase,
     elapsed_ms: u32,
     count: u32,
-    dog_target: i32,
-    cat_target: i32,
+    flee_right: bool,
+    catch_streak: u32,
     dog_base: i32,
     cat_base: i32,
 }
 
-/// Roam time (dog active) between snuggle encounters.
-const ENCOUNTER_INTERVAL_MS: u32 = 20_000;
+/// Delay before the first cat visit after the dog is selected.
+const FIRST_VISIT_MS: u32 = 6_000;
 
 /// Companion cat draw size: deliberately smaller than the dog's 48px
 /// sprite (owner request — kitty is the little one).
@@ -189,10 +190,10 @@ struct PetApp {
     perch_last_left: Option<i32>,
     falling: Option<FallingState>,
     companion: Option<CompanionState>,
+    exiting: bool,
     encounter: Option<Encounter>,
     roam_ms: u32,
     encounters_done: u32,
-    chase_active: bool,
     win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
     draw_x: i32,
     draw_y: i32,
@@ -251,8 +252,9 @@ impl PetApp {
     }
 
     /// Create the companion cat window if the dog is the active avatar.
-    fn ensure_companion(&mut self) {
-        if !self.is_dog() || self.companion.is_some() {
+    /// Create the companion cat window at a spawn X (visit start).
+    fn create_companion_at(&mut self, spawn_x: i32, flee_right: bool) {
+        if self.companion.is_some() {
             return;
         }
         let cat_avatar = match avatar::load_embedded_by_id("pixel-cat") {
@@ -268,19 +270,18 @@ impl PetApp {
         let fw = COMPANION_W as i32;
         let fh = COMPANION_H as i32;
         let (lo, hi) = self.pet.bounds();
-        let ahead = if self.pet.facing_right() { 70 } else { -70 };
-        let start_x = (self.pet.x() + ahead).clamp(lo, hi.max(lo));
+        let start_x = spawn_x.clamp(lo, hi.max(lo));
         let mut cat = Pet::new(start_x, lo, hi);
-        cat.set_speed(46.0);
-        cat.set_facing_right(self.pet.facing_right());
+        cat.set_speed(58.0);
+        cat.set_facing_right(flee_right);
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
-        let (cx, cy) = self.current_draw_pos();
+        let cy = self.current_draw_pos().1;
         let hwnd = match win32::create_window(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
             w!("DesktopPetCompanion"),
             w!("Desktop Pet Companion"),
             WS_POPUP,
-            cx + ahead,
+            spawn_x,
             cy,
             fw,
             fh,
@@ -302,15 +303,13 @@ impl PetApp {
             pet: cat,
             avatar: cat_avatar,
         });
-        // First snuggle encounter comes soon after the dog appears.
-        self.roam_ms = 14_000;
         self.refresh_visibility();
         self.companion_redraw();
     }
 
     fn destroy_companion(&mut self) {
         self.encounter = None;
-        self.roam_ms = 0;
+        self.roam_ms = FIRST_VISIT_MS;
         if let Some(mut c) = self.companion.take() {
             if let Some(mut p) = c.painter.take() {
                 p.cleanup();
@@ -369,6 +368,9 @@ impl PetApp {
             }
         } - hop;
         // Phase 3: paint.
+        if !win32::is_window(hwnd) {
+            return;
+        }
         if let Some(c) = &self.companion
             && let Some(painter) = &c.painter
             && let Err(e) = painter.draw(hwnd, &c.frame, pet_x, dy)
@@ -377,74 +379,40 @@ impl PetApp {
         }
     }
 
-    /// Roam-mode chase: the cat flees from the dog (turning back at the
-    /// span edge) and the dog pursues, staying just behind the cat.
-    /// Both walk-cycle via `advance_animation` (states forced to Walk
-    /// by the caller when chase begins).
-    fn chase_tick(&mut self) {
-        let (lo, hi) = self.pet.bounds();
-        if let Some(c) = &mut self.companion {
-            c.pet.set_bounds(lo, hi);
-        }
-        let dog_x = self.pet.x();
-        let cat_x = match &self.companion {
-            Some(c) => c.pet.x(),
-            None => return,
-        };
-        let away_right = cat_x >= dog_x;
-        let mut cat_target = if away_right { hi } else { lo };
-        if (away_right && cat_x > hi - 70) || (!away_right && cat_x < lo + 70) {
-            cat_target = if away_right { lo } else { hi };
-        }
-        let cat_facing_right;
-        if let Some(c) = &mut self.companion {
-            move_toward(&mut c.pet, cat_target, 58.0);
-            cat_facing_right = c.pet.facing_right();
-            let cc = counts_for_avatar(&c.avatar);
-            let cf = c.avatar.fps();
-            c.pet.advance_animation(ANIM_MS, cc, cf);
-        } else {
-            return;
-        }
-        let cat_now = self.companion.as_ref().unwrap().pet.x();
-        let dog_w = self.avatar.frame_width() as i32;
-        let dog_target = if cat_facing_right {
-            cat_now - dog_w - 6
-        } else {
-            cat_now + COMPANION_W as i32 + 6
-        }
-        .clamp(lo, hi);
-        move_toward(&mut self.pet, dog_target, 50.0);
-        let counts = self.counts();
-        let fps = self.avatar.fps();
-        self.pet.advance_animation(ANIM_MS, counts, fps);
-        self.companion_redraw();
+    /// Delay until the next cat visit after one ends (rare, varies).
+    fn next_visit_interval(&self) -> u32 {
+        45_000 + (self.encounters_done * 37 % 35) * 1000
     }
 
-    fn start_encounter(&mut self) {
-        let Some(c) = &self.companion else { return };
+    /// Begin a cat visit: spawn the cat at the span edge ahead of the
+    /// dog (in its facing direction) and start the chase.
+    fn start_visit(&mut self) {
         let (lo, hi) = self.pet.bounds();
-        if hi - lo < 180 {
-            self.roam_ms = 0; // span too narrow to play in; retry next cycle
+        if hi - lo < 220 {
+            self.roam_ms = 15_000; // span too narrow to play in; retry later
             return;
         }
-        let mid = ((self.pet.x() + c.pet.x()) / 2).clamp(lo + 60, hi - 60);
+        let flee_right = self.pet.facing_right();
+        let cat_w = COMPANION_W as i32;
+        let spawn_x = if flee_right { hi - cat_w } else { lo };
+        self.create_companion_at(spawn_x, flee_right);
+        if self.companion.is_none() {
+            self.roam_ms = 15_000;
+            return;
+        }
         self.encounter = Some(Encounter {
-            phase: EncounterPhase::Approach,
+            phase: EncounterPhase::Chase,
             elapsed_ms: 0,
             count: self.encounters_done,
-            dog_target: mid - 24,
-            cat_target: mid + 28,
+            flee_right,
+            catch_streak: 0,
             dog_base: 0,
             cat_base: 0,
         });
         self.pet.force_state(PetState::Walk);
-        if let Some(c) = &mut self.companion {
-            c.pet.force_state(PetState::Walk);
-        }
     }
 
-    /// One tick of snuggle-encounter choreography for dog + cat.
+    /// One tick of visit choreography: chase -> snuggle -> depart -> cat exits.
     fn encounter_tick(&mut self) {
         let Some(mut enc) = self.encounter.take() else {
             return;
@@ -466,25 +434,66 @@ impl PetApp {
             }
         };
         match enc.phase {
-            EncounterPhase::Approach => {
-                let d_arr = move_toward(&mut self.pet, enc.dog_target, 34.0);
-                let c_arr = match &mut self.companion {
-                    Some(c) => move_toward(&mut c.pet, enc.cat_target, 54.0),
-                    None => true,
-                };
+            EncounterPhase::Chase => {
+                // Cat flees away from the dog; its flee direction only
+                // flips near the span edge (hysteresis prevents the
+                // left/right tweaking oscillation at the boundary).
+                let cat_x = self.companion.as_ref().map(|c| c.pet.x()).unwrap_or(0);
+                if enc.flee_right && cat_x >= hi - 24 {
+                    enc.flee_right = false;
+                } else if !enc.flee_right && cat_x <= lo + 24 {
+                    enc.flee_right = true;
+                }
+                let cat_target = if enc.flee_right { hi } else { lo };
+                let cat_facing_right;
+                if let Some(c) = &mut self.companion {
+                    move_toward(&mut c.pet, cat_target, 58.0);
+                    cat_facing_right = c.pet.facing_right();
+                } else {
+                    cat_facing_right = enc.flee_right;
+                }
+                // Dog pursues, aiming just behind the cat.
+                let cat_now = self.companion.as_ref().map(|c| c.pet.x()).unwrap_or(cat_x);
+                let dog_w = self.avatar.frame_width() as i32;
+                let dog_target = if cat_facing_right {
+                    cat_now - dog_w - 6
+                } else {
+                    cat_now + COMPANION_W as i32 + 6
+                }
+                .clamp(lo, hi);
+                move_toward(&mut self.pet, dog_target, 54.0);
                 advance_both(self);
-                if (d_arr && c_arr) || enc.elapsed_ms >= 7000 {
+                // Catch check: edge-to-edge gap behind the cat.
+                let gap = if cat_facing_right {
+                    cat_now - (self.pet.x() + dog_w)
+                } else {
+                    self.pet.x() - (cat_now + COMPANION_W as i32)
+                };
+                if gap <= 8 {
+                    enc.catch_streak += 1;
+                } else {
+                    enc.catch_streak = 0;
+                }
+                if enc.catch_streak >= 3 || enc.elapsed_ms >= 12000 {
                     enc.phase = EncounterPhase::Snuggle;
                     enc.elapsed_ms = 0;
                     enc.dog_base = self.pet.x();
-                    enc.cat_base = self.companion.as_ref().map(|c| c.pet.x()).unwrap_or(0);
+                    enc.cat_base = cat_now;
                     self.pet.force_state(PetState::Interact);
-                    // Face each other nose-to-nose (dog is left of the
-                    // cat by construction) — never butt-to-butt.
-                    self.pet.set_facing_right(true);
                     if let Some(c) = &mut self.companion {
                         c.pet.force_state(PetState::Interact);
-                        c.pet.set_facing_right(false);
+                    }
+                    // Face each other by relative position — never butt-to-butt.
+                    if self.pet.x() < cat_now {
+                        self.pet.set_facing_right(true);
+                        if let Some(c) = &mut self.companion {
+                            c.pet.set_facing_right(false);
+                        }
+                    } else {
+                        self.pet.set_facing_right(false);
+                        if let Some(c) = &mut self.companion {
+                            c.pet.set_facing_right(true);
+                        }
                     }
                 }
             }
@@ -520,9 +529,13 @@ impl PetApp {
                 let arrived = move_toward(&mut self.pet, edge, 80.0);
                 advance_both(self);
                 if arrived || enc.elapsed_ms >= 5000 {
-                    enc.phase = EncounterPhase::Settle;
+                    // Dog ran off; now the cat leaves too (visit over).
+                    enc.phase = EncounterPhase::CatExit;
                     enc.elapsed_ms = 0;
-                    self.pet.force_state(PetState::Idle);
+                    self.pet.force_state(PetState::Walk);
+                    if let Some(c) = &mut self.companion {
+                        c.pet.force_state(PetState::Walk);
+                    }
                 }
             }
             EncounterPhase::DepartCat => {
@@ -537,23 +550,39 @@ impl PetApp {
                 let _ = edge;
                 advance_both(self);
                 if arrived || enc.elapsed_ms >= 5000 {
-                    enc.phase = EncounterPhase::Settle;
-                    enc.elapsed_ms = 0;
-                    if let Some(c) = &mut self.companion {
-                        c.pet.force_state(PetState::Idle);
-                    }
+                    // Cat ran off the edge: visit over, cat despawns.
+                    self.encounters_done += 1;
+                    let next = self.next_visit_interval();
+                    self.destroy_companion();
+                    self.roam_ms = next;
+                    self.pet.force_state(PetState::Walk);
+                    return;
                 }
             }
-            EncounterPhase::Settle => {
-                advance_both(self);
-                if enc.elapsed_ms >= 2000 {
+            EncounterPhase::CatExit => {
+                // Cat runs to its nearest edge and disappears; the dog
+                // resumes normal roaming meanwhile.
+                let (lo, hi) = self.pet.bounds();
+                let cat_x = self.companion.as_ref().map(|c| c.pet.x()).unwrap_or(0);
+                let edge = if cat_x - lo < hi - cat_x { lo } else { hi };
+                let arrived = match &mut self.companion {
+                    Some(c) => move_toward(&mut c.pet, edge, 92.0),
+                    None => true,
+                };
+                let counts = self.counts();
+                let fps = self.avatar.fps();
+                self.pet.step(ANIM_MS, counts, fps);
+                if let Some(c) = &mut self.companion {
+                    let cc = counts_for_avatar(&c.avatar);
+                    let cf = c.avatar.fps();
+                    c.pet.advance_animation(ANIM_MS, cc, cf);
+                }
+                self.companion_redraw();
+                if arrived || enc.elapsed_ms >= 4000 {
                     self.encounters_done += 1;
-                    self.roam_ms = 0;
-                    self.pet.force_state(PetState::Walk);
-                    if let Some(c) = &mut self.companion {
-                        c.pet.force_state(PetState::Walk);
-                    }
-                    self.companion_redraw();
+                    let next = self.next_visit_interval();
+                    self.destroy_companion();
+                    self.roam_ms = next;
                     return;
                 }
             }
@@ -737,6 +766,9 @@ impl PetApp {
     }
 
     fn tick(&mut self) {
+        if self.exiting {
+            return;
+        }
         // Perch maintenance: drop a dead/minimised/too-narrow perch,
         // otherwise keep walk bounds synced to the window's top span
         // (the pet paces along it and follows drags).
@@ -747,45 +779,41 @@ impl PetApp {
                 self.sync_perch_bounds();
             }
         }
-        if self.encounter.is_some() && self.pet.mode() != behavior::PetMode::Normal {
-            self.encounter = None; // Sleep/HighLoad takes over from playtime
-        }
         if self.encounter.is_some() {
-            self.encounter_tick();
+            if self.pet.mode() != behavior::PetMode::Normal {
+                // Sleep/HighLoad pauses the visit (animations only);
+                // it resumes when the mode clears instead of cancelling.
+                let counts = self.counts();
+                let fps = self.avatar.fps();
+                self.pet.advance_animation(ANIM_MS, counts, fps);
+                if let Some(c) = &mut self.companion {
+                    let cc = counts_for_avatar(&c.avatar);
+                    let cf = c.avatar.fps();
+                    c.pet.advance_animation(ANIM_MS, cc, cf);
+                }
+                self.companion_redraw();
+            } else {
+                self.encounter_tick();
+            }
             self.redraw();
             return;
         }
-        let chase_ok = self.is_dog()
-            && self.companion.is_some()
-            && self.pet.mode() == behavior::PetMode::Normal
-            && self.falling.is_none()
-            && self.drag.is_none();
-        if chase_ok {
-            if !self.chase_active {
-                self.chase_active = true;
-                self.pet.force_state(PetState::Walk);
-                if let Some(c) = &mut self.companion {
-                    c.pet.force_state(PetState::Walk);
-                }
-            }
-            self.chase_tick();
-        } else {
-            self.chase_active = false;
-            let counts = self.counts();
-            let fps = self.avatar.fps();
-            self.pet.step(ANIM_MS, counts, fps);
-            self.update_falling();
-            self.companion_tick();
-        }
+        let counts = self.counts();
+        let fps = self.avatar.fps();
+        self.pet.step(ANIM_MS, counts, fps);
+        self.update_falling();
+        self.companion_tick();
+        // Cat visits are rare: count down only while the dog roams solo,
+        // then the cat appears for a chase/snuggle visit and leaves.
         if self.is_dog()
-            && self.companion.is_some()
+            && self.companion.is_none()
             && self.pet.mode() == behavior::PetMode::Normal
             && self.falling.is_none()
             && self.drag.is_none()
         {
-            self.roam_ms += ANIM_MS;
-            if self.roam_ms >= ENCOUNTER_INTERVAL_MS {
-                self.start_encounter();
+            self.roam_ms = self.roam_ms.saturating_sub(ANIM_MS);
+            if self.roam_ms == 0 {
+                self.start_visit();
             }
         }
         self.redraw();
@@ -1012,9 +1040,12 @@ impl PetApp {
             self.sync_perch_bounds();
         }
         self.redraw();
-        // Companion cat appears only while the dog is the active avatar.
+        // The companion cat only visits while the dog is active; schedule
+        // the first visit soon after the dog is selected.
         if self.is_dog() {
-            self.ensure_companion();
+            if self.companion.is_none() && self.encounter.is_none() {
+                self.roam_ms = FIRST_VISIT_MS;
+            }
         } else {
             self.destroy_companion();
         }
@@ -1519,8 +1550,12 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 // Begin a potential drag; the up-button decides click vs drag.
-                app.encounter = None;
-                app.roam_ms = 0;
+                // Grabbing the dog ends any cat visit (cat leaves).
+                if app.encounter.is_some() {
+                    app.encounter = None;
+                    app.destroy_companion();
+                    app.roam_ms = app.next_visit_interval();
+                }
                 app.falling = None;
                 let cur = win32::cursor_pos();
                 app.drag = Some(DragState {
@@ -1651,6 +1686,7 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_ERASEBKGND => windows::Win32::Foundation::LRESULT(1),
             WM_DESTROY => {
+                app.exiting = true;
                 app.close_scratchpad();
                 app.destroy_companion();
                 win32::unregister_hotkey(hwnd, HOTKEY_ID);
@@ -1875,10 +1911,10 @@ fn run() -> i32 {
             perch_last_left: None,
             falling: None,
             companion: None,
+            exiting: false,
             encounter: None,
-            roam_ms: 0,
+            roam_ms: FIRST_VISIT_MS,
             encounters_done: 0,
-            chase_active: false,
             win_event_hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK::default(),
             draw_x: start_x,
             draw_y: start_y,
@@ -1916,7 +1952,9 @@ fn run() -> i32 {
             storage::log_line(&data_dir, "Shell_NotifyIconW(NIM_ADD) failed");
         }
         app_ref.refresh_visibility();
-        app_ref.ensure_companion();
+        if app_ref.is_dog() {
+            app_ref.roam_ms = FIRST_VISIT_MS;
+        }
         PET_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
         app_ref.win_event_hook = win32::install_foreground_hook(Some(foreground_hook_proc));
         if app_ref.win_event_hook.is_invalid() {

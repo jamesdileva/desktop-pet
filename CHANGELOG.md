@@ -18,9 +18,13 @@ All notable changes to Desktop Pet. Format follows
 ### Fixed
 - Cat and dog no longer walk backwards (sprites generated facing their
   travel direction); snuggle encounters now face each other nose-to-nose
-  instead of butt-to-butt; the dog now actively chases the cat between
-  encounters (cat flees/turns at edges, dog pursues) instead of wandering
-  independently; companion cat is drawn smaller than the dog (34px vs 48px).
+  instead of butt-to-butt; companion cat is drawn smaller than the dog
+  (34px vs 48px).
+- The cat no longer lives with the dog permanently: it **visits
+  occasionally** (every ~45–80s for ~30s) — appears, gets chased around
+  (dog pursues, cat flees and turns at edges without the left/right
+  flickering bug), they snuggle, one runs off, and the cat leaves. Visits
+  pause (not cancel) while the system is under load.
 - Tray "Start with Windows" now shows its state explicitly: `(On)` / `(Off)`
   (toggle itself unchanged since v0.2.0).
 

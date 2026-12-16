@@ -85,6 +85,16 @@ walk draw path.
   the foreground hook; toggling it on enables perching, toggling off
   resumes Follow immediately; disabling perch clears it. Drops on empty
   space still gravity-fall to the floor and stay there in Free Roam.
+- Rare cat visits (supersedes the permanent companion + chase steering
+  above): the cat now visits every ~45–80s for ~30s — spawns at the edge
+  ahead of the dog, flees (58px/s, flee direction flips only at span edges
+  — the old threshold logic re-flipped every tick and tweaked in place),
+  dog pursues at 54px/s, a catch (or 12s timeout) starts the face-to-face
+  snuggle, alternate departure runs, then the cat exits and despawns.
+  Visits pause during Sleep/HighLoad instead of cancelling. Verified over
+  a 150s observation: absent after dog-select, appeared ~6s later (first
+  visit), traversed 371px with 5 direction flips in 27s of presence (edge
+  turns only, no tweaking), despawned, dog resumed solo roaming.
 
 **Next:** parking lot only; manual-check backlog unchanged (Explorer drag,
 DND live trigger, elevated window, two-monitor crossing).

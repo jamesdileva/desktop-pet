@@ -35,12 +35,11 @@ Full reasoning and trade-offs: [docs/architecture.md](docs/architecture.md) ·
 - **Sprint 5 (v0.5) — done:** the pet walks along window title bars while
   perched (no longer sits static), drag-and-drop onto windows with gravity
   falls to the taskbar elsewhere, a little dance flourish in its idle
-  cycle, anti-flap load detection, a **Happy Dog** avatar whose chosen
-  form is chased by a companion cat (they periodically snuggle up together
-  face-to-face, then take turns running off), and cat/dog sprites that now
-  face their direction of travel. **Free Roam mode** (tray toggle) keeps
-  the pet on the window you dropped it on instead of following the active
-  window.
+  cycle, anti-flap load detection, a **Happy Dog** avatar occasionally
+  visited by a companion cat (chase → face-to-face snuggle → one runs off
+  → cat leaves), cat/dog sprites that face their direction of travel, and
+  **Free Roam mode** (tray toggle) keeping the pet on the window you
+  dropped it on instead of following the active window.
 - **Sprint 3 (v0.3) — done:** reactions to CPU/RAM load (exertion animation;
   sleep animation while Windows reports busy/DND), perching on the active
   window's title bar and following it when dragged (toggleable, on by
