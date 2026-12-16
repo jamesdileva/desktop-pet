@@ -6,9 +6,11 @@ games/video, pops out a scratchpad on click, and arranges your windows
 one-click on right-click. Single native `.exe` — no installer, no runtime,
 no telemetry.
 
-> **Status: Sprint 0 — architecture & repo setup.** No usable `.exe` yet;
-> the first release (v0.1.0, pet on the taskbar) is Sprint 1.
-> See the [sprint roadmap](docs/sprint-roadmap.md).
+> **Status: v0.1.0 released (Sprint 1).** Download `desktop-pet.exe` from
+> [Releases](https://github.com/jamesdileva/desktop-pet/releases) — one file,
+> just run it. Measured idle footprint: ~10.7 MB RAM, ~0% CPU (see worklog).
+> Next: Sprint 2 (scratchpad + window layouts). See the
+> [sprint roadmap](docs/sprint-roadmap.md).
 
 ## Design goals
 
@@ -24,7 +26,7 @@ Full reasoning and trade-offs: [docs/architecture.md](docs/architecture.md) ·
 
 ## Planned features
 
-- **Sprint 1 (v0.1):** transparent sprite pet walking the taskbar, swappable
+- **Sprint 1 (v0.1) — done:** transparent sprite pet walking the taskbar, swappable
   avatar packs (PNG + JSON), auto-hide during fullscreen, tray menu.
 - **Sprint 2 (v0.2):** click-to-open auto-saving scratchpad + checklist,
   drag-&-drop text capture, one-click window layouts (50/50, 70% centre,
@@ -37,12 +39,14 @@ Details and acceptance criteria: [docs/sprint-roadmap.md](docs/sprint-roadmap.md
 ## Avatar packs
 
 Characters are folders — `avatar.json` + a PNG sprite sheet — dropped into
-`Avatars\`. After Sprint 1 you'll be able to make your own following
-[docs/avatar-pack-spec.md](docs/avatar-pack-spec.md).
+`Avatars\` next to the exe (or `%LocalAppData%\DesktopPet\Avatars\`) and
+selected from the tray icon's **Avatar** menu. Make your own following
+[docs/avatar-pack-spec.md](docs/avatar-pack-spec.md). A broken pack falls
+back to the built-in robot (reason logged to `pet.log`).
 
 ## Building from source
 
-Requires Rust (stable) on Windows. Sprint 1 onwards:
+Requires Rust (stable) on Windows:
 
 ```powershell
 cargo build --release   # produces target\release\desktop-pet.exe (single file)

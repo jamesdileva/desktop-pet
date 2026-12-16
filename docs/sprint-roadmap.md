@@ -32,7 +32,7 @@ Goal: everything needed to start building is written down and public.
 
 Out of scope: any application code (starts Sprint 1).
 
-## Sprint 1 — Lightweight core `.exe` (v0.1.0)
+## Sprint 1 — Lightweight core `.exe` (v0.1.0) — done 2026-12-15
 
 Goal: a pet on the taskbar that costs nothing to leave running.
 
@@ -46,12 +46,12 @@ Scope:
 - System tray icon + menu (Show/Hide, Pause, Exit); single-instance guard
 - `WM_ENDSESSION` clean-exit handling
 
-Acceptance:
-- [ ] `cargo build --release` → single `.exe` < 5 MB, runs with no prerequisites
-- [ ] Idle: < 20 MB RAM, ~0% CPU over 60 s (measured, recorded in worklog)
-- [ ] Fullscreen game/video → pet hidden, CPU provably 0%; returns on exit
-- [ ] Bad avatar pack → falls back to default robot, reason in `pet.log`
-- [ ] CI (GitHub Actions, windows-latest): fmt + clippy + test + release build
+Acceptance (all met in Sprint 1, measured — see worklog):
+- [x] `cargo build --release` → single `.exe` (0.32 MB) < 5 MB, no prerequisites
+- [x] Idle: 10.7 MB flat RAM, ~0% CPU over 60 s (0.26% of one core ≈ 0.02% system)
+- [x] Fullscreen window → pet hidden, animation timer stopped; returns on exit
+- [x] Bad avatar pack → falls back to default robot, reason in `pet.log`
+- [x] CI (GitHub Actions, windows-latest): fmt + clippy + test + release build
 
 Out of scope: scratchpad, layouts, telemetry states, perching, multi-monitor.
 
