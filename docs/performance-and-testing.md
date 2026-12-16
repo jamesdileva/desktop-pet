@@ -48,9 +48,10 @@ Sprint 1 adds the checked boxes as features land; keep this list current.
 - [ ] Second launch while running → exits immediately (single-instance guard), no duplicate pet
 - [ ] Windows shutdown/restart with pet running → no "preventing shutdown" prompt
 - [ ] Broken avatar pack → default robot appears, reason in `pet.log`
-- [ ] (S2) Scratchpad: type, kill process, relaunch → note restored
-- [ ] (S2) Drop text file path on pet → appended to note + interact animation
-- [ ] (S2) All 4 layouts correct at 1080p; admin window untouched by layouts
+- [x] (S2) Scratchpad: type, kill process, relaunch → note restored (verified Sprint 2)
+- [ ] (S2) Drop file on pet → appended to note + interact animation (handler unit-tested; real Explorer drag = manual check, synthetic HDROPs don't cross processes)
+- [x] (S2) All 4 layouts correct at 1080p work area, DWM-bounds exact (verified Sprint 2)
+- [ ] (S2) Admin window untouched by layouts (implemented via ignored UIPI failures; needs an elevated-window manual check)
 - [ ] (S3) Load spike → `highLoad` animation; DND on → muted/sleep state
 - [ ] (S3) Perch follows dragged window; multi-monitor crossing at mixed DPI smooth
 

@@ -13,6 +13,18 @@ pub struct Settings {
     /// Last pet window X position (physical px), restored on launch.
     #[serde(default)]
     pub x: Option<i32>,
+    /// Opt-in "start with Windows" (ADR-0002). Default false; the HKCU Run
+    /// value is written only when the user enables it in the tray menu.
+    #[serde(default)]
+    pub start_with_windows: bool,
+}
+
+/// One micro-checklist entry (persisted in checklist.json).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChecklistItem {
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
 }
 
 /// `%LocalAppData%\DesktopPet\`, creating it if needed.
@@ -41,6 +53,36 @@ pub fn save_settings(dir: &Path, settings: &Settings) -> std::io::Result<()> {
         serde_json::to_string_pretty(settings).unwrap_or_default(),
     )?;
     std::fs::rename(&tmp, dir.join("settings.json"))
+}
+
+/// Write via temp file + rename (same crash-safety as settings).
+fn write_atomic(dir: &Path, filename: &str, contents: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{filename}.tmp"));
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, dir.join(filename))
+}
+
+/// Scratchpad contents (missing file = empty note).
+pub fn load_scratchpad_text(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("scratchpad.md")).unwrap_or_default()
+}
+
+pub fn save_scratchpad_text(dir: &Path, text: &str) -> std::io::Result<()> {
+    write_atomic(dir, "scratchpad.md", text)
+}
+
+/// Checklist entries (missing/corrupt file = no items).
+pub fn load_checklist(dir: &Path) -> Vec<ChecklistItem> {
+    std::fs::read_to_string(dir.join("checklist.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_checklist(dir: &Path, items: &[ChecklistItem]) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(items).unwrap_or_else(|_| "[]".into());
+    write_atomic(dir, "checklist.json", &json)
 }
 
 /// Append a line to `pet.log` (one of the few places failures are surfaced).
@@ -72,11 +114,13 @@ mod tests {
         let settings = Settings {
             avatar: Some("my-cat".into()),
             x: Some(640),
+            start_with_windows: true,
         };
         save_settings(&dir, &settings).unwrap();
         let loaded = load_settings(&dir);
         assert_eq!(loaded.avatar.as_deref(), Some("my-cat"));
         assert_eq!(loaded.x, Some(640));
+        assert!(loaded.start_with_windows);
 
         // Overwrite via temp+rename must work when the file already exists.
         save_settings(
@@ -84,10 +128,37 @@ mod tests {
             &Settings {
                 avatar: None,
                 x: None,
+                start_with_windows: false,
             },
         )
         .unwrap();
         assert!(load_settings(&dir).avatar.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scratchpad_and_checklist_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("desktop-pet-test2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load_scratchpad_text(&dir), "");
+        assert!(load_checklist(&dir).is_empty());
+
+        save_scratchpad_text(&dir, "# hello\n").unwrap();
+        assert_eq!(load_scratchpad_text(&dir), "# hello\n");
+
+        let items = vec![
+            ChecklistItem {
+                text: "ship it".into(),
+                done: true,
+            },
+            ChecklistItem {
+                text: "pet the cat".into(),
+                done: false,
+            },
+        ];
+        save_checklist(&dir, &items).unwrap();
+        assert_eq!(load_checklist(&dir), items);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

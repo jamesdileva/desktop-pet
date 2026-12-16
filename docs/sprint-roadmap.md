@@ -55,24 +55,27 @@ Acceptance (all met in Sprint 1, measured — see worklog):
 
 Out of scope: scratchpad, layouts, telemetry states, perching, multi-monitor.
 
-## Sprint 2 — Functional companion (v0.2.0)
+## Sprint 2 — Functional companion (v0.2.0) — done 2026-12-15
 
 Goal: the pet earns its keep — notes and window layouts.
 
 Scope:
-- Click/hotkey (`Ctrl+Alt+Space`) → 280×320 scratchpad card by the pet:
-  auto-saving markdown note (`%LocalAppData%\DesktopPet\scratchpad.md`, debounced)
-  + micro-checklist (3–5 items, persisted)
-- Drag-and-drop text/file-path onto pet → appends to scratchpad + "nom" animation
-- Right-click / radial menu → 4 layouts via `SetWindowPos` + DWM extended frame bounds:
+- Click/hotkey (`Ctrl+Alt+Space`) → scratchpad card by the pet (280×364 as
+  built): auto-saving markdown note (`%LocalAppData%\DesktopPet\scratchpad.md`, debounced)
+  + micro-checklist (fixed 5 editable rows, persisted)
+- Drag-and-drop **files** onto pet → appends paths to scratchpad + interact
+  animation (highlighted-text drags deferred — Sprint 2 decision)
+- Tray Layout submenu → 4 layouts via `SetWindowPos` + DWM extended frame bounds:
   50/50 split · 70% centre focus · 70/30 main+sidebar · minimise others
-- Settings: hotkey, start-with-Windows toggle (HKCU `Run` key — the one deliberate exception to "no registry"? **Decision needed Sprint 2**; default: off, documented)
+- Settings: start-with-Windows **opt-in tray toggle, default off** (HKCU `Run`
+  key per [ADR-0002](adr/0002-autostart-registry.md))
 
-Acceptance:
-- [ ] Note survives kill -9-equivalent test (process terminated after edit → text present on restart within debounce window)
-- [ ] Each layout lands correctly on a 1080p single monitor, no 7px DWM border drift
-- [ ] Elevated windows are skipped, never half-moved
-- [ ] Perf budget still met with scratchpad closed (its window must not exist, not merely hide)
+Acceptance (verified — see worklog; two items pending manual checks):
+- [x] Note survives kill -9-equivalent test (terminated after edit → restored on restart)
+- [x] Each layout lands correctly on a 1920×1032 work area, DWM bounds exact (no 7px drift)
+- [ ] Elevated windows are skipped, never half-moved — implemented (UIPI errors ignored), not yet exercised vs a real admin window
+- [x] Perf budget met with scratchpad closed (window destroyed, 17.0 MB flat / ~0% CPU over 60 s)
+- [ ] Real Explorer file drag onto pet appends path — handler + append logic tested, synthetic drops can't replicate Explorer; manual check pending
 
 Out of scope: load-reactive animation, perching, multi-monitor.
 

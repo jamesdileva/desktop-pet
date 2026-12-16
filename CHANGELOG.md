@@ -6,6 +6,22 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+### Added
+- Scratchpad card (click pet, `Ctrl+Alt+Space`, or tray menu): auto-saving
+  note (`%LocalAppData%\DesktopPet\scratchpad.md`, debounced) and a 5-row
+  checklist (`checklist.json`). The window is destroyed on close, not hidden;
+  it refuses to open during fullscreen and closes itself if fullscreen starts.
+- Drag-and-drop: dropping files onto the pet appends their paths to the
+  scratchpad and plays the interact animation. (Highlighted-text drags are
+  not included — files only in this release.)
+- Tray **Layout** submenu: Split 50/50, Center 70%, Main + Sidebar 70/30,
+  Minimize Others — placed with DWM frame-bounds compensation; elevated
+  windows are skipped silently.
+- Opt-in "Start with Windows" tray toggle (default off): writes/removes the
+  per-user HKCU Run value (see ADR-0002).
+
 ## [0.1.0] - 2026-12-15
 
 First usable `.exe`: a single 0.32 MB native binary (no prerequisites).

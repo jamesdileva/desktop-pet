@@ -2,23 +2,41 @@
 //! All FFI lives here (architecture §3); the rest of the crate talks to
 //! these helpers, never to raw `windows` calls.
 
-use std::path::PathBuf;
-use windows::Win32::Foundation::{POINT, RECT, SIZE};
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, SIZE, WIN32_ERROR, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::CreateBitmap;
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HDC, RGBQUAD, ReleaseDC, SelectObject,
 };
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegSetValueExW,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, RegisterHotKey, SetFocus, UnregisterHotKey, VK_SPACE,
+};
 use windows::Win32::UI::Shell::{
-    ABM_GETTASKBARPOS, APPBARDATA, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NOTIFYICONDATAW, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
-    SHQueryUserNotificationState, Shell_NotifyIconW,
+    ABM_GETTASKBARPOS, APPBARDATA, DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, NIF_ICON,
+    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, QUNS_BUSY,
+    QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage, SHQueryUserNotificationState, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, GetCursorPos, ICONINFO, SWP_NOACTIVATE, SetWindowPos, ULW_ALPHA,
+    CreateIconIndirect, CreateWindowExW, EnumWindows, GWLP_HWNDPARENT, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    ICONINFO, IsDialogMessageW, IsIconic, IsWindowVisible, IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE,
+    SWP_NOACTIVATE, SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA,
+    WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR};
+
+/// `GWLP_EXSTYLE` (not exposed as a named const in windows 0.101).
+const GWLP_EXSTYLE_VALUE: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(-20);
 
 /// Tray message posted to the pet window (WM_APP + 1).
 pub const TRAY_CALLBACK_MSG: u32 = 0x8001;
@@ -267,6 +285,319 @@ pub fn tray_remove(hwnd: windows::Win32::Foundation::HWND) {
     data.hWnd = hwnd;
     data.uID = TRAY_ICON_ID;
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
+}
+
+/// Full path of the running exe.
+pub fn exe_path() -> PathBuf {
+    let mut buf = vec![0u16; 512];
+    let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
+    if len == 0 {
+        return PathBuf::from("desktop-pet.exe");
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..len.min(buf.len())]))
+}
+
+/// Register the global scratchpad hotkey: Ctrl+Alt+Space.
+pub fn register_scratchpad_hotkey(hwnd: HWND, id: i32) -> windows::core::Result<()> {
+    unsafe { RegisterHotKey(Some(hwnd), id, MOD_CONTROL | MOD_ALT, VK_SPACE.0 as u32) }
+}
+
+pub fn unregister_hotkey(hwnd: HWND, id: i32) {
+    let _ = unsafe { UnregisterHotKey(Some(hwnd), id) };
+}
+
+/// Accept file drops (WM_DROPFILES) on a window.
+pub fn drag_accept_files(hwnd: HWND) {
+    unsafe { DragAcceptFiles(hwnd, true) }
+}
+
+/// Read all file paths from a DROPFILES payload, then finish the drop.
+pub fn drop_paths_and_finish(hdrop_raw: isize) -> Vec<String> {
+    unsafe {
+        let hdrop = HDROP(hdrop_raw as *mut std::ffi::c_void);
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        let mut paths = Vec::new();
+        for i in 0..count {
+            let len = DragQueryFileW(hdrop, i, None);
+            if len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u16; len as usize];
+            let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
+            let n = (copied as usize).min(buf.len());
+            paths.push(String::from_utf16_lossy(&buf[..n]));
+        }
+        DragFinish(hdrop);
+        paths
+    }
+}
+
+/// Visible frame bounds (excluding DWM's invisible border), if available.
+pub fn dwm_visible_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rc = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rc as *mut RECT as *mut std::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .ok()?;
+    }
+    if rc.right > rc.left && rc.bottom > rc.top {
+        Some(rc)
+    } else {
+        None
+    }
+}
+
+pub fn foreground_window() -> HWND {
+    unsafe { GetForegroundWindow() }
+}
+
+pub fn is_iconic(hwnd: HWND) -> bool {
+    unsafe { IsIconic(hwnd) }.as_bool()
+}
+
+pub fn is_zoomed(hwnd: HWND) -> bool {
+    unsafe { IsZoomed(hwnd) }.as_bool()
+}
+
+pub fn window_rect(hwnd: HWND) -> RECT {
+    let mut rc = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd, &mut rc) };
+    rc
+}
+
+pub fn minimize_window(hwnd: HWND) {
+    let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+}
+
+pub fn restore_window(hwnd: HWND) {
+    let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+}
+
+const SHELL_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "DV2ControlHost",
+];
+
+fn window_class(hwnd: HWND) -> String {
+    let mut buf = vec![0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+/// Top-level windows eligible for layout moving, in Z-order (EnumWindows
+/// order). Excludes: our own windows, invisible/minimised windows, tool
+/// windows, shell windows, and owned (dialog-like) windows.
+pub fn eligible_windows(pet: HWND, scratchpad: Option<HWND>) -> Vec<HWND> {
+    struct Collect {
+        pet: HWND,
+        scratchpad: Option<HWND>,
+        out: Vec<HWND>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut Collect) };
+        let excluded = |h: HWND| {
+            h == state.pet
+                || Some(h) == state.scratchpad
+                || !unsafe { IsWindowVisible(h) }.as_bool()
+                || is_iconic(h)
+                || (unsafe { GetWindowLongPtrW(h, GWLP_EXSTYLE_VALUE) } & 0x80) != 0 // WS_EX_TOOLWINDOW
+                || {
+                    let owner = unsafe { GetWindowLongPtrW(h, GWLP_HWNDPARENT) };
+                    owner != 0
+                }
+                || SHELL_CLASSES.contains(&window_class(h).as_str())
+        };
+        if !excluded(hwnd) {
+            state.out.push(hwnd);
+        }
+        BOOL(1)
+    }
+    let mut state = Collect {
+        pet,
+        scratchpad,
+        out: Vec::new(),
+    };
+    let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut state as *mut Collect as isize)) };
+    state.out
+}
+
+/// Work-area rect (monitor minus taskbar) for the monitor showing `hwnd`.
+pub fn work_area_for_window(hwnd: HWND) -> RECT {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return info.rcWork;
+        }
+    }
+    RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    }
+}
+
+/// Send a window message with scalar params (checkbox gets, etc.).
+pub fn send_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0 }
+}
+
+pub fn get_window_text(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        if copied <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..copied.min(len) as usize])
+    }
+}
+
+pub fn set_window_text(hwnd: HWND, text: &str) -> windows::core::Result<()> {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    unsafe { SetWindowTextW(hwnd, PCWSTR::from_raw(wide.as_ptr())) }
+}
+
+pub fn set_focus(hwnd: HWND) {
+    let _ = unsafe { SetFocus(Some(hwnd)) };
+}
+
+pub fn set_foreground(hwnd: HWND) {
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd) };
+}
+
+pub fn is_dialog_message(hwnd: HWND, msg: &MSG) -> bool {
+    unsafe { IsDialogMessageW(hwnd, msg) }.as_bool()
+}
+
+/// Create any window (top-level or child control). All FFI stays here.
+#[allow(clippy::too_many_arguments)]
+pub fn create_window(
+    exstyle: WINDOW_EX_STYLE,
+    class: PCWSTR,
+    title: PCWSTR,
+    style: WINDOW_STYLE,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    parent: Option<HWND>,
+    id: usize,
+    instance: Option<HINSTANCE>,
+    param: Option<*const std::ffi::c_void>,
+) -> windows::core::Result<HWND> {
+    unsafe {
+        CreateWindowExW(
+            exstyle,
+            class,
+            title,
+            style,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            if id == 0 {
+                None
+            } else {
+                Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
+                    id as *mut std::ffi::c_void,
+                ))
+            },
+            instance,
+            param,
+        )
+    }
+}
+
+// --- "Start with Windows" (ADR-0002): opt-in HKCU Run value only. ---
+
+const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE_NAME: &str = "DesktopPet";
+const ERROR_SUCCESS: WIN32_ERROR = WIN32_ERROR(0);
+const ERROR_FILE_NOT_FOUND: WIN32_ERROR = WIN32_ERROR(2);
+
+fn open_run_key(
+    desired: windows::Win32::System::Registry::REG_SAM_FLAGS,
+) -> Result<windows::Win32::System::Registry::HKEY, String> {
+    let mut key = windows::Win32::System::Registry::HKEY::default();
+    let wide_key: Vec<u16> = RUN_SUBKEY
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR::from_raw(wide_key.as_ptr()),
+            Some(0),
+            desired,
+            &mut key,
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return Err(format!("RegOpenKeyExW failed: {err:?}"));
+    }
+    Ok(key)
+}
+
+/// Write `HKCU\...\Run\DesktopPet = "<exe>"` (quoted path).
+pub fn set_autostart(exe: &Path) -> Result<(), String> {
+    let key = open_run_key(KEY_SET_VALUE | KEY_QUERY_VALUE)?;
+    let data = format!("\"{}\"", exe.display());
+    let mut wide: Vec<u16> = data.encode_utf16().collect();
+    wide.push(0);
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
+    let name: Vec<u16> = RUN_VALUE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let err = unsafe {
+        RegSetValueExW(
+            key,
+            PCWSTR::from_raw(name.as_ptr()),
+            None,
+            REG_SZ,
+            Some(bytes),
+        )
+    };
+    let _ = unsafe { RegCloseKey(key) };
+    if err != ERROR_SUCCESS {
+        return Err(format!("RegSetValueExW failed: {err:?}"));
+    }
+    Ok(())
+}
+
+/// Remove the Run value (missing value is success).
+pub fn remove_autostart() -> Result<(), String> {
+    let key = open_run_key(KEY_SET_VALUE | KEY_QUERY_VALUE)?;
+    let name: Vec<u16> = RUN_VALUE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let err = unsafe { RegDeleteValueW(key, PCWSTR::from_raw(name.as_ptr())) };
+    let _ = unsafe { RegCloseKey(key) };
+    if err != ERROR_SUCCESS && err != ERROR_FILE_NOT_FOUND {
+        return Err(format!("RegDeleteValueW failed: {err:?}"));
+    }
+    Ok(())
 }
 
 /// Owns NUL-terminated wide strings for `PCWSTR` parameters whose

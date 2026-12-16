@@ -6,6 +6,69 @@ verification → next. Numbers come from the measurement protocol in
 
 ---
 
+## Sprint 2 — 2026-12-15 — Functional companion (v0.2.0)
+
+**Goal:** scratchpad + checklist, drag-and-drop capture, 4 window layouts.
+
+**Done:**
+- Scratchpad card (280×364 native Win32, EDIT + 5 checkbox/text rows):
+  debounced auto-save of `scratchpad.md`, checklist persisted on change to
+  `checklist.json`. Opened by pet click, `Ctrl+Alt+Space`
+  (`RegisterHotKey`), or tray; Esc/toggle destroys the window (never hidden).
+  Blocked during fullscreen; auto-closes (saving first) if fullscreen starts.
+- Drop files onto pet → paths appended to the note + interact animation
+  (`WM_DROPFILES`; files only per Sprint 2 decision).
+- Layouts module: pure rect math (splits, centre, DWM invisible-border
+  compensation) + `EnumWindows` z-order application (skips tool/shell/owned/
+  minimised/elevated-refused windows), restore-if-maximised. Foreground
+  window captured at tray-menu open. Tray Layout submenu with all 4 presets.
+- Opt-in autostart (ADR-0002): tray toggle writes/removes the HKCU Run value,
+  default off, choice mirrored in `settings.json`, best-effort repair on launch.
+
+**Verification:**
+- `cargo fmt --check` · clippy `-D warnings` · `cargo test` **23 passed**
+  (layout math incl. DWM compensation, checklist round-trip, drop-append) ·
+  release build OK, exe **355,328 bytes (0.34 MB)**.
+- Live QA against the running exe: real `Ctrl+Alt+Space` opens the card and
+  the card takes foreground/focus; typed note + checklist saved after the
+  debounce; process terminated (TerminateProcess) and relaunched — note and
+  checked checklist item restored; Esc destroys the window.
+- Layouts on two real movable windows, asserted via DWM visible bounds on a
+  1920×1032 work area: **Split 50/50 = 960|960 exact**, **70/30 = 1344|576
+  exact**, **Center 70% = 1344×722 centred exact**, Minimise Others minimised
+  only the background window. No 7px drift.
+- Autostart toggle: Run value present with quoted exe path when on, absent
+  when off (verified via registry read-back).
+- Idle 60 s after an open/close cycle with the scratchpad closed: working set
+  **16.9 → 17.0 MB flat** (budget <20 MB; ~11 MB before first scratchpad open,
+  heap retention after), CPU **0.234% of one core ≈ 0.02% system**.
+
+**Bugs found by QA and fixed:**
+- Checklist checkboxes used style `BS_CHECKBOX` (manual) instead of
+  `BS_AUTOCHECKBOX` — clicks never toggled. Fixed; done-state now persists.
+- Card height 320 outer clipped rows 4–5 (client area is ~40px shorter).
+  Raised to 364; all 5 rows visible (screenshot-verified).
+- Card could open unfocused when invoked by hotkey from a background process.
+  Added `SetForegroundWindow` on open; verified foreground after open.
+
+**Known gaps (honest list):**
+- Real Explorer file drag **not yet manually tested by the owner**: synthetic
+  `WM_DROPFILES` payloads cannot replicate it (cross-process HGLOBAL memory
+  allocated by a test process is not visible to the pet — verified; Explorer
+  creates its HDROPs through the shell's sharing path). Handler receipt,
+  `DragQueryFileW` parsing, and append logic are unit-tested; please do one
+  real drag from Explorer as the manual check.
+- Maximised-window restore path and elevated-window skip are implemented but
+  not yet exercised against a real maximised/admin window in QA.
+- Auto-hide-taskbar variant still untested (carried from Sprint 1).
+- Scratchpad working set after first open/close (~17 MB vs ~11 MB fresh) —
+  within budget, noted for Sprint 3 awareness.
+
+**Next:** Sprint 3 — plan + scope (load-reactive states, title-bar perching,
+multi-monitor roaming).
+
+---
+
 ## Sprint 1 — 2026-12-15 — Lightweight core `.exe` (v0.1.0)
 
 **Goal:** a pet on the taskbar that costs nothing to leave running.

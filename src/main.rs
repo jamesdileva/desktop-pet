@@ -4,7 +4,9 @@
 
 mod animation;
 mod avatar;
+mod layouts;
 mod pet;
+mod scratchpad;
 mod storage;
 mod win32;
 
@@ -21,12 +23,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
     GetWindowLongPtrW, HICON, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDI_APPLICATION, KillTimer,
-    LoadCursorW, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW, SW_HIDE,
-    SW_SHOW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION,
-    WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCCREATE, WM_NCHITTEST,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, LoadIconW, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW,
+    SW_HIDE, SW_SHOW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND,
+    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCCREATE, WM_NCHITTEST,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -38,7 +41,29 @@ const POLL_MS: u32 = 2000;
 const MENU_SHOW_HIDE: usize = 1001;
 const MENU_PAUSE: usize = 1002;
 const MENU_EXIT: usize = 1003;
+const MENU_SCRATCHPAD: usize = 1004;
+const MENU_AUTOSTART: usize = 1005;
 const MENU_PACK_BASE: usize = 2000;
+const MENU_LAYOUT_BASE: usize = 3000; // +0 split, +1 center, +2 sidebar, +3 minimize others
+
+const HOTKEY_ID: i32 = 1;
+const DEBOUNCE_TIMER: usize = 9001;
+const DEBOUNCE_MS: u32 = 500;
+const EDIT_ID: usize = 2001;
+const CHECK_ID_BASE: usize = 2101; // + row index
+const TEXT_ID_BASE: usize = 2201; // + row index
+const IDCANCEL_VALUE: usize = 2;
+const BM_GETCHECK: u32 = 240;
+const BM_SETCHECK: u32 = 241;
+const BST_CHECKED_VALUE: usize = 1;
+
+/// Live scratchpad window + its controls.
+struct ScratchpadState {
+    hwnd: HWND,
+    edit: HWND,
+    checks: [HWND; scratchpad::CHECKLIST_ROWS],
+    texts: [HWND; scratchpad::CHECKLIST_ROWS],
+}
 
 struct PetApp {
     hwnd: HWND,
@@ -56,6 +81,10 @@ struct PetApp {
     paused: bool,
     fullscreen: bool,
     anim_timer_on: bool,
+    scratchpad: Option<ScratchpadState>,
+    /// Foreground window captured when the tray menu opens (the menu
+    /// itself would otherwise steal "active window" from layouts).
+    active_window: HWND,
 }
 
 impl PetApp {
@@ -142,6 +171,10 @@ impl PetApp {
         let now = win32::is_fullscreen_or_busy();
         if now != self.fullscreen {
             self.fullscreen = now;
+            if now && self.scratchpad.is_some() {
+                // Never leave the card floating over a fullscreen app.
+                self.close_scratchpad();
+            }
             self.refresh_visibility();
             if self.visible() && !self.paused {
                 self.redraw();
@@ -231,12 +264,212 @@ impl PetApp {
         self.redraw();
     }
 
+    // --- Scratchpad (Sprint 2) ---
+
+    /// Read all controls and write scratchpad.md + checklist.json.
+    fn persist_scratchpad(&self) {
+        let Some(s) = &self.scratchpad else { return };
+        let text = win32::get_window_text(s.edit);
+        if let Err(e) = storage::save_scratchpad_text(&self.data_dir, &text) {
+            storage::log_line(&self.data_dir, &format!("save scratchpad failed: {e}"));
+        }
+        let rows: Vec<(String, bool)> = s
+            .texts
+            .iter()
+            .zip(s.checks.iter())
+            .map(|(t, c)| {
+                let done = win32::send_message(*c, BM_GETCHECK, 0, 0) == BST_CHECKED_VALUE as isize;
+                (win32::get_window_text(*t), done)
+            })
+            .collect();
+        let items = scratchpad::collect_items(&rows);
+        if let Err(e) = storage::save_checklist(&self.data_dir, &items) {
+            storage::log_line(&self.data_dir, &format!("save checklist failed: {e}"));
+        }
+    }
+
+    /// Save and destroy the scratchpad window (it must not merely hide:
+    /// a hidden window still costs resources — Sprint 2 acceptance).
+    fn close_scratchpad(&mut self) {
+        if self.scratchpad.is_none() {
+            return;
+        }
+        self.persist_scratchpad();
+        if let Some(s) = self.scratchpad.take() {
+            let _ = unsafe { DestroyWindow(s.hwnd) };
+        }
+    }
+
+    fn toggle_scratchpad(&mut self) {
+        if self.scratchpad.is_some() {
+            self.close_scratchpad();
+        } else if !self.fullscreen {
+            self.open_scratchpad();
+        }
+    }
+
+    fn open_scratchpad(&mut self) {
+        const CARD_W: i32 = 280;
+        // Outer height; client area is ~40px shorter (caption + borders),
+        // so 364 leaves room for all 5 checklist rows (last ends ~310 client).
+        const CARD_H: i32 = 364;
+        let work = win32::work_area_for_window(self.hwnd);
+        let x = self
+            .pet
+            .x()
+            .clamp(work.left, (work.right - CARD_W).max(work.left));
+        let mut y = self.pet_y() - CARD_H - 6;
+        if y < work.top {
+            y = work.top;
+        }
+        if y + CARD_H > work.bottom {
+            y = (work.bottom - CARD_H).max(work.top);
+        }
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+        let hwnd = match win32::create_window(
+            WS_EX_TOOLWINDOW,
+            w!("DesktopPetScratchpad"),
+            w!("Scratchpad"),
+            style,
+            x,
+            y,
+            CARD_W,
+            CARD_H,
+            None,
+            0,
+            Some(instance),
+            Some(self as *const PetApp as *const std::ffi::c_void),
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                storage::log_line(&self.data_dir, &format!("create scratchpad failed: {e}"));
+                return;
+            }
+        };
+        // EDIT: multiline, auto-scroll, tab moves focus (no ES_WANTRETURN trap).
+        let edit_style =
+            WINDOW_STYLE(0x50000000 | 0x00200000 | 0x00800000 | 0x0004 | 0x0040 | 0x0100); // CHILD|VISIBLE|VSCROLL|BORDER|ES_MULTILINE|ES_AUTOVSCROLL|ES_NOHIDESEL
+        let edit = win32::create_window(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            edit_style,
+            8,
+            8,
+            CARD_W - 16,
+            168,
+            Some(hwnd),
+            EDIT_ID,
+            Some(instance),
+            None,
+        )
+        .unwrap_or_default();
+        let mut checks = [HWND::default(); scratchpad::CHECKLIST_ROWS];
+        let mut texts = [HWND::default(); scratchpad::CHECKLIST_ROWS];
+        for i in 0..scratchpad::CHECKLIST_ROWS {
+            let row_y = 186 + (i as i32) * 26;
+            let check_style = WINDOW_STYLE(0x50000000 | 0x00000003); // CHILD|VISIBLE|BS_AUTOCHECKBOX
+            checks[i] = win32::create_window(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!(""),
+                check_style,
+                8,
+                row_y,
+                20,
+                20,
+                Some(hwnd),
+                CHECK_ID_BASE + i,
+                Some(instance),
+                None,
+            )
+            .unwrap_or_default();
+            let text_style = WINDOW_STYLE(0x50000000 | 0x00800000 | 0x0100); // CHILD|VISIBLE|BORDER|NOHIDESEL
+            texts[i] = win32::create_window(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                text_style,
+                32,
+                row_y,
+                CARD_W - 40,
+                20,
+                Some(hwnd),
+                TEXT_ID_BASE + i,
+                Some(instance),
+                None,
+            )
+            .unwrap_or_default();
+        }
+        self.scratchpad = Some(ScratchpadState {
+            hwnd,
+            edit,
+            checks,
+            texts,
+        });
+        // Load persisted content.
+        let _ = win32::set_window_text(edit, &storage::load_scratchpad_text(&self.data_dir));
+        let items = storage::load_checklist(&self.data_dir);
+        for (i, (text, done)) in scratchpad::row_values(&items).into_iter().enumerate() {
+            let _ = win32::set_window_text(texts[i], &text);
+            win32::send_message(
+                checks[i],
+                BM_SETCHECK,
+                if done { BST_CHECKED_VALUE } else { 0 },
+                0,
+            );
+        }
+        // Hotkey/tray invocation comes from a background process; without
+        // this the card can open unfocused and swallow no keystrokes.
+        win32::set_foreground(hwnd);
+        win32::set_focus(edit);
+    }
+
+    /// Refresh the EDIT contents from disk (e.g. after a file drop).
+    fn reload_scratchpad_text(&self) {
+        if let Some(s) = &self.scratchpad {
+            let _ = win32::set_window_text(s.edit, &storage::load_scratchpad_text(&self.data_dir));
+        }
+    }
+
+    fn toggle_autostart(&mut self) {
+        let desired = !self.settings.start_with_windows;
+        let result = if desired {
+            win32::set_autostart(&win32::exe_path())
+        } else {
+            win32::remove_autostart()
+        };
+        match result {
+            Ok(()) => {
+                self.settings.start_with_windows = desired;
+                self.save();
+            }
+            Err(e) => storage::log_line(
+                &self.data_dir,
+                &format!("toggle start-with-Windows failed: {e}"),
+            ),
+        }
+    }
+
     /// Right-click tray menu: visibility, pause, avatar packs, exit.
     fn show_tray_menu(&mut self) {
+        // Capture the active window before our own SetForegroundWindow
+        // below makes the pet the menu owner (layouts need it).
+        let fg = win32::foreground_window();
+        let scratch_hwnd = self.scratchpad.as_ref().map(|s| s.hwnd);
+        if !fg.0.is_null() && fg != self.hwnd && Some(fg) != scratch_hwnd {
+            self.active_window = fg;
+        }
         let show_label = if self.user_hidden {
             "Show pet"
         } else {
             "Hide pet"
+        };
+        let scratch_label = if self.scratchpad.is_some() {
+            "Close scratchpad"
+        } else {
+            "Scratchpad"
         };
         let mut wide = win32::WideStrings::new();
         unsafe {
@@ -244,6 +477,7 @@ impl PetApp {
             let _ = AppendMenuW(menu, MF_STRING, MENU_SHOW_HIDE, wide.get(show_label));
             let pause_label = if self.paused { "Resume" } else { "Pause" };
             let _ = AppendMenuW(menu, MF_STRING, MENU_PAUSE, wide.get(pause_label));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_SCRATCHPAD, wide.get(scratch_label));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, wide.get(""));
 
             // Avatar submenu.
@@ -278,13 +512,32 @@ impl PetApp {
                     let _ = AppendMenuW(sub, MF_STRING, MENU_PACK_BASE + idx, wide.get(&label));
                     idx += 1;
                 }
-                let _ = AppendMenuW(
-                    menu,
-                    windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
-                    sub.0 as usize,
-                    wide.get("Avatar"),
-                );
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, wide.get("Avatar"));
             }
+            // Layout submenu.
+            if let Ok(sub) = CreatePopupMenu() {
+                for (i, label) in [
+                    "Split 50/50",
+                    "Center 70%",
+                    "Main + Sidebar 70/30",
+                    "Minimize Others",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let _ = AppendMenuW(sub, MF_STRING, MENU_LAYOUT_BASE + i, wide.get(label));
+                }
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, wide.get("Layout"));
+            }
+            let autostart_label = format!(
+                "{} Start with Windows",
+                if self.settings.start_with_windows {
+                    "• "
+                } else {
+                    ""
+                }
+            );
+            let _ = AppendMenuW(menu, MF_STRING, MENU_AUTOSTART, wide.get(&autostart_label));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, wide.get(""));
             let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
 
@@ -300,6 +553,32 @@ impl PetApp {
         match id {
             MENU_SHOW_HIDE => self.toggle_user_hidden(),
             MENU_PAUSE => self.toggle_pause(),
+            MENU_SCRATCHPAD => self.toggle_scratchpad(),
+            MENU_AUTOSTART => self.toggle_autostart(),
+            MENU_LAYOUT_BASE => layouts::apply(
+                layouts::LayoutKind::Split50,
+                self.hwnd,
+                self.scratchpad.as_ref().map(|s| s.hwnd),
+                self.active_window,
+            ),
+            _ if id == MENU_LAYOUT_BASE + 1 => layouts::apply(
+                layouts::LayoutKind::Center70,
+                self.hwnd,
+                self.scratchpad.as_ref().map(|s| s.hwnd),
+                self.active_window,
+            ),
+            _ if id == MENU_LAYOUT_BASE + 2 => layouts::apply(
+                layouts::LayoutKind::MainSidebar7030,
+                self.hwnd,
+                self.scratchpad.as_ref().map(|s| s.hwnd),
+                self.active_window,
+            ),
+            _ if id == MENU_LAYOUT_BASE + 3 => layouts::apply(
+                layouts::LayoutKind::MinimizeOthers,
+                self.hwnd,
+                self.scratchpad.as_ref().map(|s| s.hwnd),
+                self.active_window,
+            ),
             MENU_EXIT => {
                 self.save();
                 unsafe {
@@ -315,6 +594,59 @@ impl PetApp {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Scratchpad card proc. Userdata is the same `PetApp` pointer as the pet.
+unsafe extern "system" fn scratch_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    unsafe {
+        if msg == WM_NCCREATE {
+            let cs = lparam.0 as *const CREATESTRUCTW;
+            if !cs.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if ptr == 0 {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let app = &mut *(ptr as *mut PetApp);
+        match msg {
+            WM_COMMAND => {
+                let id = wparam.0 & 0xffff;
+                let notify = (wparam.0 >> 16) & 0xffff;
+                if id == IDCANCEL_VALUE {
+                    app.close_scratchpad(); // Esc via IsDialogMessage
+                } else if notify == 768 {
+                    // EN_CHANGE: debounce persistence.
+                    SetTimer(Some(hwnd), DEBOUNCE_TIMER, DEBOUNCE_MS, None);
+                } else if notify == 0 && (CHECK_ID_BASE..CHECK_ID_BASE + 5).contains(&id) {
+                    // BN_CLICKED on a checklist checkbox: save now.
+                    app.persist_scratchpad();
+                }
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_TIMER => {
+                if wparam.0 == DEBOUNCE_TIMER {
+                    let _ = KillTimer(Some(hwnd), DEBOUNCE_TIMER);
+                    app.persist_scratchpad();
+                }
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_CLOSE => {
+                app.close_scratchpad();
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_DESTROY => windows::Win32::Foundation::LRESULT(0),
+            WM_ERASEBKGND => windows::Win32::Foundation::LRESULT(1),
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
 }
@@ -369,6 +701,28 @@ unsafe extern "system" fn wnd_proc(
             WM_LBUTTONDOWN => {
                 app.pet.interact();
                 app.redraw();
+                app.toggle_scratchpad();
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_HOTKEY => {
+                if wparam.0 as i32 == HOTKEY_ID {
+                    app.toggle_scratchpad();
+                }
+                windows::Win32::Foundation::LRESULT(0)
+            }
+            WM_DROPFILES => {
+                let paths = win32::drop_paths_and_finish(lparam.0);
+                if !paths.is_empty() {
+                    if let Err(e) = scratchpad::append_drop_paths(&app.data_dir, &paths) {
+                        storage::log_line(
+                            &app.data_dir,
+                            &format!("append dropped paths failed: {e}"),
+                        );
+                    }
+                    app.pet.interact();
+                    app.redraw();
+                    app.reload_scratchpad_text();
+                }
                 windows::Win32::Foundation::LRESULT(0)
             }
             WM_COMMAND => {
@@ -397,6 +751,8 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_ERASEBKGND => windows::Win32::Foundation::LRESULT(1),
             WM_DESTROY => {
+                app.close_scratchpad();
+                win32::unregister_hotkey(hwnd, HOTKEY_ID);
                 let _ = KillTimer(Some(hwnd), ANIM_TIMER);
                 let _ = KillTimer(Some(hwnd), POLL_TIMER);
                 app.anim_timer_on = false;
@@ -475,6 +831,12 @@ fn run() -> i32 {
         let data_dir = storage::data_dir();
         let exe_dir = win32::exe_dir();
         let settings = storage::load_settings(&data_dir);
+        if settings.start_with_windows {
+            // Best-effort repair if the exe moved since opt-in (ADR-0002).
+            if let Err(e) = win32::set_autostart(&win32::exe_path()) {
+                storage::log_line(&data_dir, &format!("autostart repair failed: {e}"));
+            }
+        }
         let packs = avatar::discover_packs(&[exe_dir, data_dir.clone()]);
         let (avatar, current_pack_id) =
             load_initial_avatar(settings.avatar.as_deref(), &packs, &data_dir);
@@ -513,6 +875,24 @@ fn run() -> i32 {
             storage::log_line(&data_dir, "RegisterClassW failed");
             return 1;
         }
+        let scratch_class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(scratch_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: HICON::default(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: windows::Win32::Graphics::Gdi::GetSysColorBrush(
+                windows::Win32::Graphics::Gdi::COLOR_WINDOW,
+            ),
+            lpszMenuName: windows::core::PCWSTR::null(),
+            lpszClassName: w!("DesktopPetScratchpad"),
+        };
+        if RegisterClassW(&scratch_class) == 0 {
+            storage::log_line(&data_dir, "RegisterClassW(Scratchpad) failed");
+            return 1;
+        }
 
         let app = Box::new(PetApp {
             hwnd: HWND::default(),
@@ -530,6 +910,8 @@ fn run() -> i32 {
             paused: false,
             fullscreen: false,
             anim_timer_on: false,
+            scratchpad: None,
+            active_window: HWND::default(),
         });
         let app_ptr = Box::into_raw(app);
         let hwnd = match CreateWindowExW(
@@ -564,12 +946,26 @@ fn run() -> i32 {
         }
         app_ref.refresh_visibility();
         SetTimer(Some(hwnd), POLL_TIMER, POLL_MS, None);
+        win32::drag_accept_files(hwnd);
+        if let Err(e) = win32::register_scratchpad_hotkey(hwnd, HOTKEY_ID) {
+            storage::log_line(
+                &data_dir,
+                &format!("RegisterHotKey(Ctrl+Alt+Space) failed (in use?): {e}"),
+            );
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let r = GetMessageW(&mut msg, None, 0, 0);
             if r.0 == 0 || r.0 == -1 {
                 break;
+            }
+            // Dialog-style keys (Esc/Tab) go to the scratchpad when open.
+            let scratch_hwnd = (*app_ptr).scratchpad.as_ref().map(|s| s.hwnd);
+            if let Some(sh) = scratch_hwnd
+                && win32::is_dialog_message(sh, &msg)
+            {
+                continue;
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);

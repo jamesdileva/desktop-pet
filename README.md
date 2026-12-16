@@ -6,11 +6,12 @@ games/video, pops out a scratchpad on click, and arranges your windows
 one-click on right-click. Single native `.exe` — no installer, no runtime,
 no telemetry.
 
-> **Status: v0.1.0 released (Sprint 1).** Download `desktop-pet.exe` from
+> **Status: v0.2.0 released (Sprint 2).** Download `desktop-pet.exe` from
 > [Releases](https://github.com/jamesdileva/desktop-pet/releases) — one file,
-> just run it. Measured idle footprint: ~10.7 MB RAM, ~0% CPU (see worklog).
-> Next: Sprint 2 (scratchpad + window layouts). See the
-> [sprint roadmap](docs/sprint-roadmap.md).
+> just run it. Measured idle footprint: ~17 MB RAM after using the scratchpad
+> (~11 MB before first open), ~0% CPU (see worklog).
+> Next: Sprint 3 (load-reactive states, window perching, multi-monitor).
+> See the [sprint roadmap](docs/sprint-roadmap.md).
 
 ## Design goals
 
@@ -28,13 +29,21 @@ Full reasoning and trade-offs: [docs/architecture.md](docs/architecture.md) ·
 
 - **Sprint 1 (v0.1) — done:** transparent sprite pet walking the taskbar, swappable
   avatar packs (PNG + JSON), auto-hide during fullscreen, tray menu.
-- **Sprint 2 (v0.2):** click-to-open auto-saving scratchpad + checklist,
-  drag-&-drop text capture, one-click window layouts (50/50, 70% centre,
-  70/30, minimise others).
+- **Sprint 2 (v0.2) — done:** click/`Ctrl+Alt+Space` auto-saving scratchpad +
+  5-row checklist, drag-&-drop file capture onto the pet, one-click window
+  layouts from the tray Layout menu (50/50, 70% centre, 70/30, minimise
+  others), opt-in "Start with Windows" (off by default).
 - **Sprint 3 (v0.3):** reactions to CPU/RAM load, perching on the active
   window's title bar, multi-monitor roaming.
 
 Details and acceptance criteria: [docs/sprint-roadmap.md](docs/sprint-roadmap.md)
+
+## Start with Windows (optional, off by default)
+
+Tray icon → **Start with Windows** writes one per-user registry value
+(`HKCU\...\Run\DesktopPet`). Toggle it off in the same menu to remove it.
+If you delete the exe manually, delete that value too. See
+[ADR-0002](docs/adr/0002-autostart-registry.md).
 
 ## Avatar packs
 

@@ -76,7 +76,9 @@ Key behaviours:
 └── settings.json      # avatar id, pet enabled, perch toggle, position
 ```
 
-No registry keys, no network, no telemetry (see §9). Avatar packs are read-only
+No network, no telemetry (see §9). The single registry exception is the
+opt-in autostart Run value ([ADR-0002](adr/0002-autostart-registry.md)).
+Avatar packs are read-only
 input (§5 of avatar spec); per-user packs may also live in
 `%LocalAppData%\DesktopPet\Avatars\`.
 
@@ -116,6 +118,8 @@ Detail and acceptance criteria: [sprint-roadmap.md](sprint-roadmap.md).
 - No network calls, no analytics, no crash reporting to a server. Local files only.
 - Dropped files/text are treated as *text to append*, never executed or opened.
 - Runs unelevated; window-layout moves of elevated windows are skipped, not forced.
+- One registry exception: the opt-in HKCU `Run` autostart value, written only
+  when the user enables "Start with Windows" in the tray (ADR-0002, default off).
 - Public repo + MIT licence: binaries must be buildable from source; releases carry checksums.
 
 ## 10. Non-goals (v1–v3)
