@@ -38,12 +38,13 @@ use windows::Win32::UI::Shell::{
     QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage, SHQueryUserNotificationState, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, CreateWindowExW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GWLP_HWNDPARENT,
-    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, ICONINFO, IsDialogMessageW,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE,
-    SendMessageW, SetWindowPos, SetWindowTextW, ShowWindow, ULW_ALPHA, WINDOW_EX_STYLE,
-    WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+    CreateIconIndirect, CreateWindowExW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT,
+    GWLP_HWNDPARENT, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, ICONINFO, IsDialogMessageW, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, MSG, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SendMessageW, SetWindowPos,
+    SetWindowTextW, ShowWindow, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE,
+    WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -470,6 +471,17 @@ pub fn foreground_window() -> HWND {
 /// Topmost window containing a screen point.
 pub fn window_from_point(pt: POINT) -> HWND {
     unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt) }
+}
+
+/// Resolve a window (often a client child, e.g. Electron/Chromium
+/// widgets) to its top-level ancestor. `GetAncestor(GA_ROOT)` stops at
+/// the frame and does not follow owner links, so owned dialogs stay
+/// themselves (and are rejected by `is_perchable`, as intended).
+pub fn top_level_window(hwnd: HWND) -> HWND {
+    if hwnd.0.is_null() {
+        return hwnd;
+    }
+    unsafe { GetAncestor(hwnd, GA_ROOT) }
 }
 
 pub fn is_iconic(hwnd: HWND) -> bool {

@@ -6,6 +6,41 @@ verification → next. Numbers come from the measurement protocol in
 
 ---
 
+## Hotfix 0.5.3 — 2026-12-16 — Drop onto Electron/Chromium windows
+
+**Bug (owner-reported):** grabbing the pet and dropping it onto a VS Code
+window made it fall through to the taskbar, while dropping onto Firefox
+worked.
+
+**Diagnosis (live window probe):** the VS Code frame itself is a normal
+top-level window (no owner, not a tool window), so it was not the
+owned-window exclusion. `WindowFromPoint` inside VS Code returns a client
+child (`Chrome_RenderWidgetHostHWND`); the drop hit-test checked that child
+directly, `is_perchable` rejected it, and the pet took the gravity-fall
+branch.
+
+**Fix:** new `win32::top_level_window` resolves a hit window to its top-level
+frame, used by the drop hit-test and the foreground perch hook. Audit
+replaced the initial `GetParent` loop with `GetAncestor(GA_ROOT)` so owner
+links are not followed (owned dialogs remain themselves and are still
+rejected by `is_perchable`).
+
+**Verification:** `cargo fmt --check` · `cargo clippy --all-targets -- -D warnings`
+clean · `cargo test` **34 passed** · release exe **384,512 bytes (0.37 MB)**.
+Live QA against the real VS Code window: `WindowFromPoint` returned
+`Chrome_RenderWidgetHostHWND`, drop landed on the VS Code title bar at the
+expected top (DWM visible top 462, sprite 48, 6px overlap → y=420) and then
+walked along the title bar (screenshot). Regression: drop onto the taskbar
+still falls to the floor exactly (bottom = 1032, no scratchpad). Idle 60 s
+after warm-up: working set **12.02 → 12.00 MB flat**, CPU **0.188 s / 60 s
+= 0.31% of one core ≈ 0.03% system** (12 logical cores) — inside the
+< 20 MB / ~0% budgets.
+
+**Next:** manual-check backlog unchanged (Explorer drag, DND live trigger,
+elevated window, two-monitor crossing).
+
+---
+
 ## Sprint 5 — 2026-12-15 — Perch-walking, gravity drops, dance, dog+cat (v0.5.0)
 
 **Owner reports addressed:** pet "stuck in place" / not walking on windows;

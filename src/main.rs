@@ -908,6 +908,7 @@ impl PetApp {
         if !self.settings.perch_enabled || self.settings.free_roam {
             return;
         }
+        let hwnd = win32::top_level_window(hwnd);
         let scratch = self.scratchpad.as_ref().map(|s| s.hwnd);
         if win32::is_perchable(hwnd, self.hwnd, scratch) && self.perch_span(hwnd).is_some() {
             self.perch_hwnd = hwnd;
@@ -1601,7 +1602,9 @@ unsafe extern "system" fn wnd_proc(
                             fh,
                         );
                         let _ = ShowWindow(hwnd, SW_HIDE);
-                        let under = win32::window_from_point(cur);
+                        // Hit tests often land on a client child (e.g.
+                        // VS Code/Electron); resolve to the frame.
+                        let under = win32::top_level_window(win32::window_from_point(cur));
                         app.refresh_visibility();
                         let scratch = app.scratchpad.as_ref().map(|s| s.hwnd);
                         if app.settings.perch_enabled

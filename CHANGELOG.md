@@ -6,6 +6,15 @@ All notable changes to Desktop Pet. Format follows
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-16
+
+### Fixed
+- Dropping the pet onto Electron/Chromium app windows (e.g. VS Code) now
+  lands it on the title bar like Firefox instead of falling through to the
+  taskbar. The drop hit-test (and foreground perch hook) resolves client
+  child windows up to their top-level frame with `GetAncestor(GA_ROOT)`;
+  owned dialogs still stay themselves and are skipped as before.
+
 ## [0.5.2] - 2026-12-15
 
 ### Changed
